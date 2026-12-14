@@ -144,6 +144,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
 
   // Content generator & approval queue
   const [preset, setPreset] = useState<string>('professional');
+  const [postLang, setPostLang] = useState<AppLang>(lang);
   const [topicInput, setTopicInput] = useState<string>(
     '2026-yilda Telegram kanallarini AI yordamida avtomatlashtirishning 3 ta amaliy foydasi'
   );
@@ -175,6 +176,8 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
   const [schedulingPostId, setSchedulingPostId] = useState<number | null>(null);
   const [sendingDailyReport, setSendingDailyReport] = useState<boolean>(false);
   const [dailyReportStatus, setDailyReportStatus] = useState<string | null>(null);
+  const [dailySkippedOwners, setDailySkippedOwners] = useState<number[]>([]);
+  const [botLang, setBotLang] = useState<AppLang>('uz');
 
   // Audit log
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([
@@ -242,6 +245,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
           : entry
       )
     );
+    setPostLang(lang);
   }, [lang, t]);
 
   const currentSlotProfile =
@@ -395,6 +399,15 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
 
     void refreshChannels();
 
+    fetch('/api/studio/bot-settings')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.botLanguage === 'uz' || data?.botLanguage === 'ru' || data?.botLanguage === 'en') {
+          setBotLang(data.botLanguage);
+        }
+      })
+      .catch(() => {});
+
     const tgUser = (window as TelegramWindow).Telegram?.WebApp?.initDataUnsafe?.user;
     if (tgUser?.id) {
       setOwnerIdInput(String(tgUser.id));
@@ -467,6 +480,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
         body: JSON.stringify({
           preset,
           topic: topicInput,
+          language: postLang,
           ...(channelTarget ? { channelTitle: channelTarget.title } : {}),
         }),
       });
@@ -964,10 +978,10 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
               {channelError && <p className="text-xs text-rose-600 dark:text-rose-400">{channelError}</p>}
             </div>
 
-            {/* Content Type + Topic + AI Image Toggle + Generate */}
+            {/* Content Type + Post Language + Topic + AI Image Toggle + Generate */}
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-3">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                     {t.contentType}
                   </label>
@@ -983,7 +997,23 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
                     ))}
                   </select>
                 </div>
-                <div className="sm:col-span-2">
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    {t.postLanguageLabel}
+                  </label>
+                  <select
+                    value={postLang}
+                    onChange={(e) => setPostLang(e.target.value as AppLang)}
+                    className="w-full px-3 py-2 text-xs font-semibold bg-white dark:bg-white text-slate-950 dark:text-slate-950 border border-slate-300 dark:border-slate-500 rounded-md"
+                  >
+                    {(['uz', 'ru', 'en'] as const).map((code) => (
+                      <option key={code} value={code} className="bg-white text-slate-950">
+                        {t.langNames[code]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-6">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
                     {t.topicLabel}
                   </label>
@@ -1387,16 +1417,51 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
           </section>
 
           {/* Daily 07:00 Morning Greeting + Channel Stats Chart */}
-          <section className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
-                  {t.dailyCardTitle}
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {t.dailyCardDesc}
-                </p>
+          <section className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg space-y-3">
+            <div>
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                {t.dailyCardTitle}
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {t.dailyCardDesc}
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="bot-report-lang"
+                  className="text-[11px] font-medium text-slate-600 dark:text-slate-400 shrink-0"
+                >
+                  {t.reportLanguageLabel}
+                </label>
+                <select
+                  id="bot-report-lang"
+                  value={botLang}
+                  onChange={async (e) => {
+                    const next = e.target.value as AppLang;
+                    setBotLang(next);
+                    try {
+                      await fetch('/api/studio/bot-settings', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ botLanguage: next }),
+                      });
+                      pushAudit(`${t.reportLanguageLabel} ${t.langNames[next]}`);
+                    } catch {
+                      // Non-fatal
+                    }
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-white text-slate-950 dark:text-slate-950 border border-slate-300 dark:border-slate-500 rounded-md"
+                >
+                  {(['uz', 'ru', 'en'] as const).map((code) => (
+                    <option key={code} value={code} className="bg-white text-slate-950">
+                      {t.langNames[code]}
+                    </option>
+                  ))}
+                </select>
               </div>
+
               <button
                 type="button"
                 disabled={sendingDailyReport}
@@ -1404,18 +1469,23 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
                   if (!guardOwner()) return;
                   setSendingDailyReport(true);
                   setDailyReportStatus(null);
+                  setDailySkippedOwners([]);
                   try {
                     const res = await fetch('/api/studio/send-daily-report', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ approvedByRole: actor }),
+                      body: JSON.stringify({ approvedByRole: actor, language: botLang }),
                     });
                     const data = await parseApiJson<{
                       ownersNotified?: number;
                       channelsReported?: number;
+                      skippedOwnerIds?: number[];
+                      language?: AppLang;
                     }>(res);
                     if (!res.ok) throw new Error(data.error || 'Error');
-                    const msg = `✓ ${data.ownersNotified ?? 0} OWNER · ${data.channelsReported ?? 0} ch`;
+                    const skipped = Array.isArray(data.skippedOwnerIds) ? data.skippedOwnerIds : [];
+                    setDailySkippedOwners(skipped);
+                    const msg = `✓ ${data.ownersNotified ?? 0} OWNER · ${data.channelsReported ?? 0} ch (${(data.language ?? botLang).toUpperCase()})`;
                     setDailyReportStatus(msg);
                     pushAudit(msg);
                   } catch (err) {
@@ -1429,8 +1499,14 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
                 {sendingDailyReport ? t.dailyCardSending : t.dailyCardBtn}
               </button>
             </div>
+
             {dailyReportStatus && (
               <p className="text-xs text-emerald-600 dark:text-emerald-400">{dailyReportStatus}</p>
+            )}
+            {dailySkippedOwners.length > 0 && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded px-2.5 py-1.5">
+                {t.skippedOwnersNote(dailySkippedOwners)}
+              </p>
             )}
           </section>
 

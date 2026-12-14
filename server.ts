@@ -651,13 +651,21 @@ interface ConnectedChannel {
   connectedAt: string;
 }
 
+type BotLang = 'uz' | 'ru' | 'en';
+
+function normalizeBotLang(val: unknown): BotLang {
+  return val === 'ru' || val === 'en' ? val : 'uz';
+}
+
 const RUNTIME_STATE_FILE = path.resolve(process.cwd(), '.nexus_runtime_state.json');
 const connectedChannels = new Map<number, ConnectedChannel>();
 const publishedPostLocks = new Set<number>();
 const channelStatsHistory = new Map<number, ChartPoint[]>();
 const channelPostCounts = new Map<number, number>();
+const ownerBotStartedMap = new Map<number, boolean>();
 let lastDailyMorningReportDate: string | null = null;
 let globalStopAll = false;
+let botLanguage: BotLang = 'uz';
 
 function getTashkentClock(): { dateStr: string; hour: number; minute: number } {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -685,6 +693,7 @@ function loadRuntimeChannels(): void {
       postCounts?: Record<string, number>;
       lastDailyMorningReportDate?: string | null;
       globalStopAll?: boolean;
+      botLanguage?: BotLang;
     };
     for (const ch of raw.channels ?? []) {
       if (typeof ch.chatId === 'number') {
@@ -713,6 +722,9 @@ function loadRuntimeChannels(): void {
     if (typeof raw.globalStopAll === 'boolean') {
       globalStopAll = raw.globalStopAll;
     }
+    if (raw.botLanguage) {
+      botLanguage = normalizeBotLang(raw.botLanguage);
+    }
   } catch {
     // Ignore corrupted cache file
   }
@@ -734,6 +746,7 @@ function saveRuntimeChannels(): void {
       postCounts: postCountsObj,
       lastDailyMorningReportDate,
       globalStopAll,
+      botLanguage,
     };
     fs.writeFileSync(RUNTIME_STATE_FILE, JSON.stringify(payload, null, 2), 'utf-8');
   } catch {
@@ -742,6 +755,97 @@ function saveRuntimeChannels(): void {
 }
 
 loadRuntimeChannels();
+
+const BOT_COMMANDS_BY_LANG: Record<BotLang, Array<{ command: string; description: string }>> = {
+  uz: [
+    { command: 'start', description: 'Asosiy menyu va veb-ilovani ochish' },
+    { command: 'help', description: 'Barcha buyruqlar va namunalar ro‘yxati' },
+    { command: 'hisobot', description: 'Kunlik statistika va grafik PNG olish' },
+    { command: 'post', description: 'Mavzu bo‘yicha kanal postini yaratish' },
+    { command: 'kanal', description: 'Ulangan Telegram kanallarni ko‘rish' },
+    { command: 'connect', description: 'Kanalni ulash (/connect @kanal)' },
+    { command: 'reja', description: 'Bugungi kunlik reja tuzish' },
+    { command: 'til', description: 'Bot va hisobot tilini tanlash (UZ/RU/EN)' },
+  ],
+  ru: [
+    { command: 'start', description: 'Главное меню и веб-панель' },
+    { command: 'help', description: 'Список всех команд и примеры' },
+    { command: 'hisobot', description: 'Ежедневная статистика и график PNG' },
+    { command: 'post', description: 'Создать пост для канала по теме' },
+    { command: 'kanal', description: 'Показать подключённые каналы' },
+    { command: 'connect', description: 'Подключить канал (/connect @канал)' },
+    { command: 'reja', description: 'Составить план на сегодня' },
+    { command: 'til', description: 'Язык бота и отчётов (UZ/RU/EN)' },
+  ],
+  en: [
+    { command: 'start', description: 'Main menu & web console' },
+    { command: 'help', description: 'Command list & usage examples' },
+    { command: 'hisobot', description: 'Daily channel stats & PNG chart' },
+    { command: 'post', description: 'Draft a channel post from a topic' },
+    { command: 'kanal', description: 'View connected Telegram channels' },
+    { command: 'connect', description: 'Connect a channel (/connect @channel)' },
+    { command: 'reja', description: 'Plan today’s schedule' },
+    { command: 'til', description: 'Choose bot & report language (UZ/RU/EN)' },
+  ],
+};
+
+async function syncBotCommands(token: string, lang: BotLang): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        commands: BOT_COMMANDS_BY_LANG[lang],
+      }),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function notifyOwners(
+  token: string,
+  ownerIds: number[],
+  text: string,
+  extra: Record<string, unknown> = {}
+): Promise<{ notified: number; reachableOwners: number[]; skippedOwnerIds: number[] }> {
+  let notified = 0;
+  const reachableOwners: number[] = [];
+  const skippedOwnerIds: number[] = [];
+
+  for (const oid of ownerIds) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: oid,
+          text,
+          parse_mode: 'HTML',
+          ...extra,
+        }),
+      });
+      const data = (await res.json()) as { ok: boolean; error_code?: number; description?: string };
+      if (data.ok) {
+        notified += 1;
+        reachableOwners.push(oid);
+        ownerBotStartedMap.set(oid, true);
+      } else {
+        skippedOwnerIds.push(oid);
+        if (
+          data.error_code === 403 ||
+          (data.description && /can't initiate conversation|bot was blocked/i.test(data.description))
+        ) {
+          ownerBotStartedMap.set(oid, false);
+        }
+      }
+    } catch {
+      skippedOwnerIds.push(oid);
+    }
+  }
+
+  return { notified, reachableOwners, skippedOwnerIds };
+}
 
 function formatTelegramHtml(rawText: string): string {
   // Convert **bold** markdown to <b>bold</b> and clean stray HTML characters safely
@@ -1034,7 +1138,8 @@ async function sendTelegramPhoto(
 
 async function buildChannelReportChart(
   token: string,
-  channel: ConnectedChannel
+  channel: ConnectedChannel,
+  lang: BotLang = botLanguage
 ): Promise<{ png: Buffer; caption: string; subscribers: number; delta: number }> {
   let subscribers = 0;
   try {
@@ -1085,11 +1190,23 @@ async function buildChannelReportChart(
   const deltaText = delta > 0 ? `+${delta}` : String(delta);
   const channelHandle = channel.username ? ` (@${channel.username})` : '';
   const caption =
-    `📊 <b>${channel.title}${channelHandle} — Kunlik Statistika</b>\n` +
-    `📅 Sana: <code>${dateStr}</code> (07:00 Toshkent)\n\n` +
-    `👥 Obunachilar soni: <b>${subscribers.toLocaleString('en-US')}</b> (${deltaText})\n` +
-    `📝 Bot orqali chiqarilgan postlar: <b>${totalBotPosts}</b>\n\n` +
-    `ℹ️ <i>Eslatma: Telegram Bot API post ko‘rishlari (views) va forwards sonini bermagani sababli sun’iy raqamlar ko‘rsatilmaydi.</i>`;
+    lang === 'ru'
+      ? `📊 <b>${channel.title}${channelHandle} — Ежедневная статистика</b>\n` +
+        `📅 Дата: <code>${dateStr}</code> (07:00 Ташкент)\n\n` +
+        `👥 Подписчики: <b>${subscribers.toLocaleString('en-US')}</b> (${deltaText})\n` +
+        `📝 Постов через бота: <b>${totalBotPosts}</b>\n\n` +
+        `ℹ️ <i>Примечание: Telegram Bot API не предоставляет просмотры (views) и пересылки, поэтому искусственные числа не показываются.</i>`
+      : lang === 'en'
+        ? `📊 <b>${channel.title}${channelHandle} — Daily Statistics</b>\n` +
+          `📅 Date: <code>${dateStr}</code> (07:00 Tashkent)\n\n` +
+          `👥 Subscribers: <b>${subscribers.toLocaleString('en-US')}</b> (${deltaText})\n` +
+          `📝 Posts via bot: <b>${totalBotPosts}</b>\n\n` +
+          `ℹ️ <i>Note: Telegram Bot API does not expose post views or forwards, so no estimated numbers are shown.</i>`
+        : `📊 <b>${channel.title}${channelHandle} — Kunlik Statistika</b>\n` +
+          `📅 Sana: <code>${dateStr}</code> (07:00 Toshkent)\n\n` +
+          `👥 Obunachilar soni: <b>${subscribers.toLocaleString('en-US')}</b> (${deltaText})\n` +
+          `📝 Bot orqali chiqarilgan postlar: <b>${totalBotPosts}</b>\n\n` +
+          `ℹ️ <i>Eslatma: Telegram Bot API post ko‘rishlari (views) va forwards sonini bermagani sababli sun’iy raqamlar ko‘rsatilmaydi.</i>`;
 
   return { png, caption, subscribers, delta };
 }
@@ -1097,87 +1214,105 @@ async function buildChannelReportChart(
 async function sendMorningGreetingAndStats(
   token: string,
   ownerIds: number[],
-  options: { respectStopAll?: boolean } = {}
-): Promise<{ ownersNotified: number; channelsReported: number; skippedOwnerIds: number[] }> {
+  options: { respectStopAll?: boolean; language?: BotLang } = {}
+): Promise<{ ownersNotified: number; channelsReported: number; skippedOwnerIds: number[]; language: BotLang }> {
+  const reportLang = normalizeBotLang(options.language ?? botLanguage);
   if (options.respectStopAll && globalStopAll) {
-    return { ownersNotified: 0, channelsReported: 0, skippedOwnerIds: [] };
+    return { ownersNotified: 0, channelsReported: 0, skippedOwnerIds: [], language: reportLang };
   }
 
   const greetingText =
-    '☀️ <b>XAYRLI TONG!</b>\n\n' +
-    'Bugungi kuningiz omadli va barakali o‘tsin!\n\n' +
-    '😊 Kayfiyatingiz qanday? Hol-ahvolingiz yaxshimi?\n' +
-    '📋 Bugungi rejalaringiz bormi?\n\n' +
-    '🤖 Men bugungi vazifalaringizda yordam berishga tayyorman.';
+    reportLang === 'ru'
+      ? '☀️ <b>ДОБРОЕ УТРО!</b>\n\n' +
+        'Пусть сегодняшний день будет удачным и продуктивным!\n\n' +
+        '😊 Как ваше настроение и самочувствие?\n' +
+        '📋 Какие планы на сегодня?\n\n' +
+        '🤖 Я готов помочь вам с задачами и каналами.'
+      : reportLang === 'en'
+        ? '☀️ <b>GOOD MORNING!</b>\n\n' +
+          'Wishing you a successful and productive day ahead!\n\n' +
+          '😊 How are you feeling today?\n' +
+          '📋 What are your plans for today?\n\n' +
+          '🤖 I am ready to help with your tasks and channels.'
+        : '☀️ <b>XAYRLI TONG!</b>\n\n' +
+          'Bugungi kuningiz omadli va barakali o‘tsin!\n\n' +
+          '😊 Kayfiyatingiz qanday? Hol-ahvolingiz yaxshimi?\n' +
+          '📋 Bugungi rejalaringiz bormi?\n\n' +
+          '🤖 Men bugungi vazifalaringizda yordam berishga tayyorman.';
 
-  const moodMarkup = {
-    inline_keyboard: [
-      [
-        { text: '😊 Yaxshiman', callback_data: 'mood:good' },
-        { text: '😐 O‘rtacha', callback_data: 'mood:neutral' },
-      ],
-      [
-        { text: '😔 Kayfiyatim yo‘q', callback_data: 'mood:bad' },
-        { text: '📋 Bugungi rejalar', callback_data: 'mood:plans' },
-      ],
-      [{ text: '💬 Suhbatlashamiz', callback_data: 'mood:chat' }],
-    ],
-  };
+  const moodMarkup =
+    reportLang === 'ru'
+      ? {
+          inline_keyboard: [
+            [
+              { text: '😊 Отлично', callback_data: 'mood:good' },
+              { text: '😐 Нормально', callback_data: 'mood:neutral' },
+            ],
+            [
+              { text: '😔 Нет настроения', callback_data: 'mood:bad' },
+              { text: '📋 Планы на день', callback_data: 'mood:plans' },
+            ],
+            [{ text: '💬 Поговорим', callback_data: 'mood:chat' }],
+          ],
+        }
+      : reportLang === 'en'
+        ? {
+            inline_keyboard: [
+              [
+                { text: '😊 Great', callback_data: 'mood:good' },
+                { text: '😐 Okay', callback_data: 'mood:neutral' },
+              ],
+              [
+                { text: '😔 Low mood', callback_data: 'mood:bad' },
+                { text: '📋 Today’s plans', callback_data: 'mood:plans' },
+              ],
+              [{ text: '💬 Let’s chat', callback_data: 'mood:chat' }],
+            ],
+          }
+        : {
+            inline_keyboard: [
+              [
+                { text: '😊 Yaxshiman', callback_data: 'mood:good' },
+                { text: '😐 O‘rtacha', callback_data: 'mood:neutral' },
+              ],
+              [
+                { text: '😔 Kayfiyatim yo‘q', callback_data: 'mood:bad' },
+                { text: '📋 Bugungi rejalar', callback_data: 'mood:plans' },
+              ],
+              [{ text: '💬 Suhbatlashamiz', callback_data: 'mood:chat' }],
+            ],
+          };
 
-  let ownersNotified = 0;
-  const reachableOwners: number[] = [];
-  const skippedOwnerIds: number[] = [];
-
-  for (const oid of ownerIds) {
-    try {
-      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: oid,
-          text: greetingText,
-          parse_mode: 'HTML',
-          reply_markup: moodMarkup,
-        }),
-      });
-      const data = (await res.json()) as { ok: boolean; error_code?: number; description?: string };
-      if (data.ok) {
-        ownersNotified += 1;
-        reachableOwners.push(oid);
-      } else {
-        skippedOwnerIds.push(oid);
-      }
-    } catch {
-      skippedOwnerIds.push(oid);
-    }
-  }
+  const {
+    notified: ownersNotified,
+    reachableOwners,
+    skippedOwnerIds,
+  } = await notifyOwners(token, ownerIds, greetingText, { reply_markup: moodMarkup });
 
   if (reachableOwners.length === 0) {
-    return { ownersNotified: 0, channelsReported: 0, skippedOwnerIds };
+    return { ownersNotified: 0, channelsReported: 0, skippedOwnerIds, language: reportLang };
   }
 
   const activeChannels = Array.from(connectedChannels.values()).filter((c) => c.connected);
   if (activeChannels.length === 0) {
-    for (const oid of reachableOwners) {
-      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: oid,
-          text:
-            '📊 <b>Kanal statistikasi</b>\n\n' +
-            'Hozircha ulangan Telegram kanal yo‘q. Botni kanalingizga admin qilib, saytdan kanal havolasini ulang yoki kanal postini forward qiling — shunda har kuni soat 07:00 da kanal statistikasi va grafik rasmi avtomatik keladi.',
-          parse_mode: 'HTML',
-        }),
-      }).catch(() => {});
-    }
-    return { ownersNotified, channelsReported: 0, skippedOwnerIds };
+    const noChannelText =
+      reportLang === 'ru'
+        ? '📊 <b>Статистика каналов</b>\n\n' +
+          'Пока нет подключённого Telegram-канала. Добавьте бота администратором канала и подключите ссылку через сайт или командой <code>/connect @канал</code> — тогда каждый день в 07:00 вы будете получать статистику и PNG-график.'
+        : reportLang === 'en'
+          ? '📊 <b>Channel Statistics</b>\n\n' +
+            'No Telegram channel is connected yet. Add the bot as a channel admin and connect it from the website or with <code>/connect @channel</code> to receive daily 07:00 stats and PNG charts.'
+          : '📊 <b>Kanal statistikasi</b>\n\n' +
+            'Hozircha ulangan Telegram kanal yo‘q. Botni kanalingizga admin qilib, saytdan kanal havolasini ulang yoki <code>/connect @kanal</code> yuboring — shunda har kuni soat 07:00 da kanal statistikasi va grafik rasmi avtomatik keladi.';
+
+    await notifyOwners(token, reachableOwners, noChannelText);
+    return { ownersNotified, channelsReported: 0, skippedOwnerIds, language: reportLang };
   }
 
   let channelsReported = 0;
   for (const ch of activeChannels) {
     try {
-      const report = await buildChannelReportChart(token, ch);
+      const report = await buildChannelReportChart(token, ch, reportLang);
       channelsReported += 1;
       for (const oid of reachableOwners) {
         await sendTelegramPhoto(
@@ -1193,7 +1328,87 @@ async function sendMorningGreetingAndStats(
     }
   }
 
-  return { ownersNotified, channelsReported, skippedOwnerIds };
+  return { ownersNotified, channelsReported, skippedOwnerIds, language: reportLang };
+}
+
+function buildTelegramPostInstructions(lang: BotLang, preset: string, topic: string, channelTitle?: string): {
+  systemInstruction: string;
+  prompt: string;
+} {
+  if (lang === 'ru') {
+    return {
+      systemInstruction:
+        'Ты профессиональный редактор и копирайтер Telegram-канала. Пиши на живом, чистом и естественном русском языке.\n' +
+        'СТРОГИЕ ПРАВИЛА:\n' +
+        '1) НИКОГДА не начинай пост словами «С помощью ИИ», «Искусственный интеллект», «Нейросеть» и подобными фразами.\n' +
+        '2) Если в теме не упоминаются технологии или ИИ, вообще НЕ пиши про ИИ, алгоритмы, роботов или ботов — раскрой только саму тему.\n' +
+        '3) Напиши аккуратный заголовок, читаемые абзацы и 3–4 подходящих хештега.',
+      prompt: `${channelTitle ? `Канал: ${channelTitle}\n` : ''}Тип контента: ${preset}\nТема: ${topic}\n\nНапиши готовый, интересный и естественный пост для Telegram-канала строго по теме "${topic}" на русском языке.`,
+    };
+  }
+  if (lang === 'en') {
+    return {
+      systemInstruction:
+        'You are a professional Telegram channel editor and copywriter. Write in crisp, engaging, natural English.\n' +
+        'STRICT RULES:\n' +
+        '1) NEVER start the post with "With AI", "Using Artificial Intelligence", or similar phrases.\n' +
+        '2) Unless the user explicitly asks about AI or technology, do NOT mention AI, algorithms, bots, or automation at all — focus purely on the topic.\n' +
+        '3) Format with a clean headline, readable short paragraphs, and 3-4 relevant hashtags.',
+      prompt: `${channelTitle ? `Channel: ${channelTitle}\n` : ''}Content type: ${preset}\nTopic: ${topic}\n\nWrite an engaging, ready-to-publish Telegram channel post strictly about "${topic}" in English.`,
+    };
+  }
+  return {
+    systemInstruction:
+      "Sen professional Telegram kanal muharriri va kopirayterisan. Javobni toza, ravon va tabiiy o'zbek tilida yoz.\n" +
+      "QAT'IY QOIDALAR:\n" +
+      "1) Postni HECH QACHON 'AI bilan', 'Sun'iy intellekt bilan', 'Sun'iy intellekt yordamida' yoki shunga o'xshash iboralar bilan boshlama.\n" +
+      "2) Agar foydalanuvchi mavzusida AI yoki texnologiya so'ralmagan bo'lsa, matnda AI, algoritm, texnologiya, robot yoki bot haqida UMUMAN gapirma — faqat berilgan mavzuning o'zini yorit.\n" +
+      '3) Ortiqcha Markdown yulduzchalar (**) o‘rniga toza sarlavha, chiroyli abzaslar va mavzuga 100% mos 3-4 ta hashtag yoz.',
+    prompt: `${channelTitle ? `Kanal nomi: ${channelTitle}\n` : ''}Kontent turi: ${preset}\nMavzu: ${topic}\n\nFaqat "${topic}" mavzusi haqida Telegram kanali uchun tayyor, qiziqarli va jonli o'zbekcha post yoz.`,
+  };
+}
+
+function getHelpMessageText(lang: BotLang): string {
+  if (lang === 'ru') {
+    return (
+      '📚 <b>Команды и примеры NEXUS AI MANAGER</b>\n\n' +
+      'Нажмите <code>/</code> в поле ввода, чтобы выбрать команду из подсказок:\n\n' +
+      '• <code>/start</code> — Главное меню и открытие веб-панели\n' +
+      '• <code>/help</code> — Показать этот список команд\n' +
+      '• <code>/hisobot</code> — Получить утреннее приветствие, статистику и PNG-график\n' +
+      '• <code>/post Свежие торты и рецепты</code> — Создать пост для канала по теме\n' +
+      '• <code>/kanal</code> — Посмотреть подключённые Telegram-каналы\n' +
+      '• <code>/connect https://t.me/kanal</code> — Подключить канал (или перешлите пост боту)\n' +
+      '• <code>/reja</code> — Составить план на сегодняшний день\n' +
+      '• <code>/til</code> — Выбрать язык бота и отчётов (UZ / RU / EN)'
+    );
+  }
+  if (lang === 'en') {
+    return (
+      '📚 <b>NEXUS AI MANAGER Commands & Examples</b>\n\n' +
+      'Type <code>/</code> in the chat box to browse autocomplete commands:\n\n' +
+      '• <code>/start</code> — Open main menu & web console\n' +
+      '• <code>/help</code> — Show this command guide\n' +
+      '• <code>/hisobot</code> — Send daily stats & PNG chart to both owners\n' +
+      '• <code>/post Homemade pastries</code> — Draft a channel post on any topic\n' +
+      '• <code>/kanal</code> — View connected Telegram channels\n' +
+      '• <code>/connect https://t.me/channel</code> — Connect a channel (or forward a post)\n' +
+      '• <code>/reja</code> — Build today’s schedule with AI\n' +
+      '• <code>/til</code> — Switch bot & report language (UZ / RU / EN)'
+    );
+  }
+  return (
+    '📚 <b>NEXUS AI MANAGER Buyruqlar va Namunalar</b>\n\n' +
+    'Yozish joyida <code>/</code> belgisini bossangiz, barcha buyruqlar ro‘yxat bo‘lib chiqadi:\n\n' +
+    '• <code>/start</code> — Bosh menyu va saytga kirish tugmalari\n' +
+    '• <code>/help</code> — Barcha buyruqlar va namunalarni ko‘rish\n' +
+    '• <code>/hisobot</code> — Kanal statistikasi va grafik PNG ni yuborish\n' +
+    '• <code>/post Shirinliklar haqida</code> — Mavzu bo‘yicha tayyor kanal posti yaratish\n' +
+    '• <code>/kanal</code> — Ulangan Telegram kanallar ro‘yxati\n' +
+    '• <code>/connect https://t.me/kanal</code> — Kanalni ulash (yoki kanal postini forward qiling)\n' +
+    '• <code>/reja</code> — Bugungi kunlik reja tuzish\n' +
+    '• <code>/til</code> — Bot va 07:00 hisobot tilini tanlash (UZ / RU / EN)'
+  );
 }
 
 function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured: number } {
@@ -1207,6 +1422,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
 
   if (owner1 > 0) void resolveTelegramOwnerProfile(owner1);
   if (owner2 > 0) void resolveTelegramOwnerProfile(owner2);
+  void syncBotCommands(token, botLanguage);
 
   const appUrl =
     process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
@@ -1214,6 +1430,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
       : 'https://ais-pre-bafw4hdja7hzq4xgrto54i-881705901240.asia-east1.run.app';
 
   const ownerHistories = new Map<number, Array<{ role: 'user' | 'assistant'; content: string }>>();
+  const botPendingDrafts = new Map<string, { topic: string; content: string; imageDataUrl?: string | null }>();
   let offset = 0;
 
   async function tgCall(method: string, payload: Record<string, unknown>) {
@@ -1245,7 +1462,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
             callback_query?: {
               id: string;
               from: { id: number; first_name?: string; last_name?: string; username?: string };
-              message?: { chat: { id: number } };
+              message?: { chat: { id: number }; message_id?: number };
               data?: string;
             };
             message?: {
@@ -1274,28 +1491,120 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 });
                 continue;
               }
+              ownerBotStartedMap.set(cb.from.id, true);
               await tgCall('answerCallbackQuery', { callback_query_id: cb.id });
               const chatId = cb.message?.chat.id ?? cb.from.id;
               const cbData = cb.data ?? '';
-              const moodPrompts: Record<string, string> = {
-                'mood:good': "Bugun kayfiyatim juda yaxshi! Menga qisqa ilhomlantiruvchi va samarali kun tilagi aytib, bugungi kanal postlari bo'yicha yordam taklif qil.",
-                'mood:neutral': "Kayfiyatim o'rtacha. Samimiy dalda berib, kunni yaxshi boshlashga yordam ber.",
-                'mood:bad': "Bugun biroz kayfiyatim yo'q. Juda mehribon va samimiy do'stona so'zlar bilan ruhlantir, bosim qilma.",
-                'mood:plans': "Bugungi rejalarimni tuzishga yordam ber va qisqacha tartib taklif qil.",
-                'mood:chat': "Keling samimiy suhbatlashamiz! Menga iliq salomlashib, bugun nimalar haqida gaplashishni xohlashimni so'ra.",
-              };
-              if (cbData in moodPrompts) {
-                try {
-                  const { reply } = await generateUnifiedReply(
-                    "Sen NEXUS AI MANAGER — OWNER ning samimiy shaxsiy yordamchisisan. Qisqa, iliq va tabiiy o'zbek tilida javob ber.",
-                    moodPrompts[cbData]
-                  );
-                  await tgCall('sendMessage', { chat_id: chatId, text: reply.slice(0, 4000) });
-                } catch {
+
+              if (cbData.startsWith('lang:')) {
+                const nextLang = normalizeBotLang(cbData.slice('lang:'.length));
+                botLanguage = nextLang;
+                saveRuntimeChannels();
+                await syncBotCommands(token, nextLang);
+                const confirmText =
+                  nextLang === 'ru'
+                    ? '✅ Язык бота, команд <code>/</code> и ежедневных отчётов изменён на <b>Русский</b>.'
+                    : nextLang === 'en'
+                      ? '✅ Bot, <code>/</code> commands, and daily reports language set to <b>English</b>.'
+                      : '✅ Bot, <code>/</code> buyruqlar va 07:00 hisobotlar tili <b>O‘zbekcha</b> ga o‘zgartirildi.';
+                await tgCall('sendMessage', {
+                  chat_id: chatId,
+                  text: confirmText,
+                  parse_mode: 'HTML',
+                });
+                continue;
+              }
+
+              if (cbData.startsWith('botpost_pub:')) {
+                const draftKey = cbData.slice('botpost_pub:'.length);
+                const draft = botPendingDrafts.get(draftKey);
+                const activeCh = Array.from(connectedChannels.values()).filter((c) => c.connected);
+                if (!draft) {
                   await tgCall('sendMessage', {
                     chat_id: chatId,
-                    text: '😊 Rahmat! Bugungi kuningiz unumli va barakali o‘tsin. Istagan vaqtda menga yozishingiz mumkin.',
+                    text: '⚠️ Bu qoralama topilmadi yoki allaqachon joylangan.',
                   });
+                  continue;
+                }
+                if (activeCh.length === 0) {
+                  await tgCall('sendMessage', {
+                    chat_id: chatId,
+                    text: '⚠️ Hozircha ulangan kanal yo‘q. Avval /connect @kanal orqali kanal ulang.',
+                  });
+                  continue;
+                }
+                try {
+                  const targetCh = activeCh[0];
+                  const published = await sendChannelPost(token, targetCh.chatId, draft.content, draft.imageDataUrl ?? null);
+                  botPendingDrafts.delete(draftKey);
+                  const linkPart = published.link ? `\n🔗 ${published.link}` : '';
+                  await notifyOwners(
+                    token,
+                    Array.from(allowedOwners),
+                    `✅ <b>Kanalga post joylandi!</b>\n📢 Kanal: <b>${targetCh.title}</b>${linkPart}`
+                  );
+                } catch (err) {
+                  await tgCall('sendMessage', {
+                    chat_id: chatId,
+                    text: `⚠️ ${err instanceof Error ? err.message : 'Postni joylab bo‘lmadi.'}`,
+                  });
+                }
+                continue;
+              }
+
+              if (cbData.startsWith('botpost_cancel:')) {
+                const draftKey = cbData.slice('botpost_cancel:'.length);
+                botPendingDrafts.delete(draftKey);
+                await tgCall('sendMessage', {
+                  chat_id: chatId,
+                  text: '❌ Qoralama bekor qilindi.',
+                });
+                continue;
+              }
+
+              const moodPromptsByLang: Record<BotLang, Record<string, string>> = {
+                uz: {
+                  'mood:good': "Bugun kayfiyatim juda yaxshi! Menga qisqa ilhomlantiruvchi va samarali kun tilagi aytib, bugungi kanal postlari bo'yicha yordam taklif qil.",
+                  'mood:neutral': "Kayfiyatim o'rtacha. Samimiy dalda berib, kunni yaxshi boshlashga yordam ber.",
+                  'mood:bad': "Bugun biroz kayfiyatim yo'q. Juda mehribon va samimiy do'stona so'zlar bilan ruhlantir, bosim qilma.",
+                  'mood:plans': "Bugungi rejalarimni tuzishga yordam ber va qisqacha tartib taklif qil.",
+                  'mood:chat': "Keling samimiy suhbatlashamiz! Menga iliq salomlashib, bugun nimalar haqida gaplashishni xohlashimni so'ra.",
+                },
+                ru: {
+                  'mood:good': 'Сегодня отличное настроение! Пожелай продуктивного дня и предложи помощь с постами для канала.',
+                  'mood:neutral': 'Настроение обычное. Поддержи тёплыми словами и помоги настроиться на хороший день.',
+                  'mood:bad': 'Сегодня немного нет настроения. Поддержи по-дружески, мягко и без давления.',
+                  'mood:plans': 'Помоги составить чёткий план на сегодня и предложи удобный распорядок.',
+                  'mood:chat': 'Давай пообщаемся! Поприветствуй тепло и спроси, что мне сейчас интересно обсудить.',
+                },
+                en: {
+                  'mood:good': 'I am feeling great today! Share a short motivating wish and offer help with today’s channel posts.',
+                  'mood:neutral': 'Feeling okay today. Give warm encouragement to start the day well.',
+                  'mood:bad': 'Feeling a bit low today. Offer gentle, kind encouragement without pressure.',
+                  'mood:plans': 'Help me organize my plans for today and suggest a practical structure.',
+                  'mood:chat': 'Let’s chat! Greet me warmly and ask what I’d like to talk about today.',
+                },
+              };
+
+              const langMoods = moodPromptsByLang[botLanguage];
+              if (cbData in langMoods) {
+                const sysPrompt =
+                  botLanguage === 'ru'
+                    ? 'Ты NEXUS AI MANAGER — дружелюбный личный ассистент OWNER. Отвечай коротко, тепло и естественно на русском языке.'
+                    : botLanguage === 'en'
+                      ? 'You are NEXUS AI MANAGER — the friendly personal assistant of OWNER. Reply warmly, briefly, and naturally in English.'
+                      : "Sen NEXUS AI MANAGER — OWNER ning samimiy shaxsiy yordamchisisan. Qisqa, iliq va tabiiy o'zbek tilida javob ber.";
+                try {
+                  const { reply } = await generateUnifiedReply(sysPrompt, langMoods[cbData]);
+                  await tgCall('sendMessage', { chat_id: chatId, text: reply.slice(0, 4000) });
+                } catch {
+                  const fallbackMood =
+                    botLanguage === 'ru'
+                      ? '😊 Спасибо! Пусть сегодняшний день будет плодотворным и удачным.'
+                      : botLanguage === 'en'
+                        ? '😊 Thank you! Wishing you a productive and joyful day ahead.'
+                        : '😊 Rahmat! Bugungi kuningiz unumli va barakali o‘tsin. Istagan vaqtda menga yozishingiz mumkin.';
+                  await tgCall('sendMessage', { chat_id: chatId, text: fallbackMood });
                 }
               }
               continue;
@@ -1323,15 +1632,13 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               connectedChannels.set(ch.chatId, ch);
               saveRuntimeChannels();
 
-              for (const oid of allowedOwners) {
-                await tgCall('sendMessage', {
-                  chat_id: oid,
-                  text: ch.connected
-                    ? `📢 <b>Kanal avtomatik ulandi!</b>\nNomi: <b>${ch.title}</b>\nID: <code>${ch.chatId}</code>\nEndi tasdiqlangan postlar shu kanalga joylanadi.`
-                    : `⚠️ <b>Kanal uzildi:</b> ${ch.title} (<code>${ch.chatId}</code>)`,
-                  parse_mode: 'HTML',
-                });
-              }
+              await notifyOwners(
+                token,
+                Array.from(allowedOwners),
+                ch.connected
+                  ? `📢 <b>Kanal avtomatik ulandi!</b>\nNomi: <b>${ch.title}</b>\nID: <code>${ch.chatId}</code>\nEndi tasdiqlangan postlar shu kanalga joylanadi.`
+                  : `⚠️ <b>Kanal uzildi:</b> ${ch.title} (<code>${ch.chatId}</code>)`
+              );
               continue;
             }
 
@@ -1347,6 +1654,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               continue;
             }
 
+            ownerBotStartedMap.set(userId, true);
             const role = getOwnerRole(userId);
             const senderName =
               [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' ').trim() || null;
@@ -1369,11 +1677,11 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
             ) {
               try {
                 const connected = await connectChannelByIdentifier(token, fwdChat.id);
-                await tgCall('sendMessage', {
-                  chat_id: msg.chat.id,
-                  text: `📢 <b>Kanal ulandi:</b> ${connected.title} (<code>${connected.chatId}</code>)`,
-                  parse_mode: 'HTML',
-                });
+                await notifyOwners(
+                  token,
+                  Array.from(allowedOwners),
+                  `📢 <b>Kanal ulandi:</b> ${connected.title} (<code>${connected.chatId}</code>)`
+                );
               } catch (err) {
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
@@ -1409,15 +1717,31 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
 
             if (!text) continue;
 
-            if (text.startsWith('/connect ')) {
-              const target = text.slice('/connect '.length).trim();
-              try {
-                const connected = await connectChannelByIdentifier(token, target);
+            // Normalize /cmd@botname arguments cleanly
+            const cmdMatch = text.match(/^(\/[a-zA-Z0-9_]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/);
+            const cmdName = cmdMatch ? cmdMatch[1].toLowerCase() : null;
+            const cmdArg = cmdMatch?.[2]?.trim() ?? '';
+
+            if (cmdName === '/connect') {
+              if (!cmdArg) {
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
-                  text: `📢 <b>Kanal ulandi:</b> ${connected.title} (<code>${connected.chatId}</code>)`,
+                  text:
+                    '📢 Kanal ulash uchun quyidagicha yozing:\n' +
+                    '<code>/connect https://t.me/kanal_nomi</code>\n' +
+                    'yoki <code>/connect @kanal_nomi</code>\n\n' +
+                    '💡 Yoki kanalingizdan bitta postni shu yerga forward qiling (bot kanalda admin bo‘lishi kerak).',
                   parse_mode: 'HTML',
                 });
+                continue;
+              }
+              try {
+                const connected = await connectChannelByIdentifier(token, cmdArg);
+                await notifyOwners(
+                  token,
+                  Array.from(allowedOwners),
+                  `📢 <b>Kanal ulandi:</b> ${connected.title} (<code>${connected.chatId}</code>)`
+                );
               } catch (err) {
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
@@ -1427,24 +1751,164 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               continue;
             }
 
-            if (text === '/hisobot' || text === '/stat' || text === '📊 BUGUNGI HISOBOT') {
-              await sendMorningGreetingAndStats(token, [msg.chat.id], { respectStopAll: false });
+            if (cmdName === '/help') {
+              await tgCall('sendMessage', {
+                chat_id: msg.chat.id,
+                text: getHelpMessageText(botLanguage),
+                parse_mode: 'HTML',
+              });
               continue;
             }
 
-            if (text === '/start' || text === '🏠 BOSH MENYU') {
+            if (cmdName === '/til') {
+              const langTitle =
+                botLanguage === 'ru'
+                  ? '🌐 <b>Выберите язык для бота и ежедневных отчётов 07:00:</b>'
+                  : botLanguage === 'en'
+                    ? '🌐 <b>Choose the language for bot & 07:00 daily reports:</b>'
+                    : '🌐 <b>Bot va har kunlik 07:00 hisobotlar tilini tanlang:</b>';
+              await tgCall('sendMessage', {
+                chat_id: msg.chat.id,
+                text: langTitle,
+                parse_mode: 'HTML',
+                reply_markup: {
+                  inline_keyboard: [
+                    [
+                      { text: `${botLanguage === 'uz' ? '✓ ' : ''}🇺🇿 O‘zbekcha`, callback_data: 'lang:uz' },
+                      { text: `${botLanguage === 'ru' ? '✓ ' : ''}🇷🇺 Русский`, callback_data: 'lang:ru' },
+                      { text: `${botLanguage === 'en' ? '✓ ' : ''}🇺🇸 English`, callback_data: 'lang:en' },
+                    ],
+                  ],
+                },
+              });
+              continue;
+            }
+
+            if (cmdName === '/kanal') {
+              const list = Array.from(connectedChannels.values()).filter((c) => c.connected);
+              if (list.length === 0) {
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text: '📭 Hozircha ulangan Telegram kanal yo‘q.\nUlash uchun: <code>/connect https://t.me/kanal_nomi</code>',
+                  parse_mode: 'HTML',
+                });
+              } else {
+                const lines = list
+                  .map(
+                    (c, i) =>
+                      `${i + 1}. <b>${c.title}</b> ${c.username ? `(@${c.username})` : ''} — <code>${c.chatId}</code>`
+                  )
+                  .join('\n');
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text: `📢 <b>Ulangan kanallar (${list.length}):</b>\n\n${lines}`,
+                  parse_mode: 'HTML',
+                });
+              }
+              continue;
+            }
+
+            if (cmdName === '/post') {
+              if (!cmdArg) {
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text:
+                    '✍️ Post yaratish uchun mavzuni birga yozing:\n' +
+                    'Masalan: <code>/post Shirinliklar va tortlar haqida</code>',
+                  parse_mode: 'HTML',
+                });
+                continue;
+              }
+              try {
+                const activeCh = Array.from(connectedChannels.values()).filter((c) => c.connected);
+                const { systemInstruction, prompt } = buildTelegramPostInstructions(
+                  botLanguage,
+                  'professional',
+                  cmdArg,
+                  activeCh[0]?.title
+                );
+                const generated = await generateUnifiedReply(systemInstruction, prompt);
+                const draftKey = `${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+                botPendingDrafts.set(draftKey, { topic: cmdArg, content: generated.reply });
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text: `${formatTelegramHtml(generated.reply)}\n\n—\n📌 <i>Tasdiqlash kutilmoqda</i>`,
+                  parse_mode: 'HTML',
+                  reply_markup: {
+                    inline_keyboard: [
+                      [
+                        { text: '✅ Kanalga joylash', callback_data: `botpost_pub:${draftKey}` },
+                        { text: '❌ Bekor qilish', callback_data: `botpost_cancel:${draftKey}` },
+                      ],
+                    ],
+                  },
+                });
+              } catch (err) {
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text: `⚠️ ${err instanceof Error ? err.message : 'Post yaratib bo‘lmadi.'}`,
+                });
+              }
+              continue;
+            }
+
+            if (cmdName === '/reja') {
+              const planPrompt = cmdArg
+                ? `Menga quyidagi ma'lumot bo'yicha bugungi kunlik tartibli reja tuzib ber: ${cmdArg}`
+                : 'Bugun uchun samarali va tartibli kunlik reja tuzib ber (ertalab, tushlik, kechqurun).';
+              const sysPrompt =
+                botLanguage === 'ru'
+                  ? 'Ты личный планировщик. Составь краткий, чёткий и реалистичный план дня на русском языке.'
+                  : botLanguage === 'en'
+                    ? 'You are a personal productivity assistant. Create a concise, practical plan for today in English.'
+                    : "Sen shaxsiy kunlik rejalashtiruvchi yordamchisan. Bugun uchun aniq va amaliy kunlik reja tuzib ber (o'zbek tilida).";
+              try {
+                const { reply } = await generateUnifiedReply(sysPrompt, planPrompt);
+                await tgCall('sendMessage', { chat_id: msg.chat.id, text: reply.slice(0, 4000) });
+              } catch (err) {
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text: `⚠️ ${err instanceof Error ? err.message : 'Reja tuzib bo‘lmadi.'}`,
+                });
+              }
+              continue;
+            }
+
+            if (cmdName === '/hisobot' || cmdName === '/stat' || text === '📊 BUGUNGI HISOBOT') {
+              await sendMorningGreetingAndStats(token, Array.from(allowedOwners), {
+                respectStopAll: false,
+                language: botLanguage,
+              });
+              continue;
+            }
+
+            if (cmdName === '/start' || text === '🏠 BOSH MENYU') {
               const ownerLabel = role === 'owner1' ? 'OWNER #1' : 'OWNER #2';
               const profileLine = senderName
                 ? `${ownerLabel} · ${senderName}${msg.from.username ? ` (@${msg.from.username})` : ''}`
                 : ownerLabel;
+              const startText =
+                botLanguage === 'ru'
+                  ? '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
+                    `👑 <b>${profileLine}</b>\n` +
+                    '💬 Общайтесь со мной прямо здесь или откройте веб-панель кнопкой <b>🌐 ILOVANI OCHISH</b>!\n\n' +
+                    '☀️ Каждый день в <b>07:00</b> (Ташкент) бот отправляет обоим владельцам приветствие, опрос настроения, статистику и PNG-график.\n' +
+                    '⌨️ Введите <code>/</code> чтобы увидеть все команды (/help, /hisobot, /post, /connect, /til).'
+                  : botLanguage === 'en'
+                    ? '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
+                      `👑 <b>${profileLine}</b>\n` +
+                      '💬 Chat with me directly here or open the console via <b>🌐 ILOVANI OCHISH</b>!\n\n' +
+                      '☀️ Every day at <b>07:00</b> (Tashkent), both owners receive a morning greeting, mood check-in, and channel stats PNG chart.\n' +
+                      '⌨️ Type <code>/</code> to browse all commands (/help, /hisobot, /post, /connect, /til).'
+                    : '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
+                      `👑 <b>${profileLine}</b>\n` +
+                      '💬 Men bilan shu yerda bevosita gaplashishingiz yoki <b>🌐 ILOVANI OCHISH</b> tugmasi orqali saytdan suhbatlashishingiz mumkin!\n\n' +
+                      '☀️ Har kuni soat <b>07:00</b> da (Toshkent vaqti) ikkala OWNER ga ham tonggi salomlashuv, hol-ahvol so‘rash hamda ulangan kanal statistikasi va grafik rasmi avtomatik yuboriladi.\n' +
+                      '⌨️ Yozish joyiga <code>/</code> qo‘ysangiz barcha buyruqlar namunasi chiqadi (/help, /hisobot, /post, /connect, /til).';
+
               await tgCall('sendMessage', {
                 chat_id: msg.chat.id,
-                text:
-                  '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
-                  `👑 <b>${profileLine}</b>\n` +
-                  '💬 Men bilan shu yerda bevosita gaplashishingiz yoki <b>🌐 ILOVANI OCHISH</b> tugmasi orqali saytdan suhbatlashishingiz mumkin!\n\n' +
-                  '☀️ Har kuni soat <b>07:00</b> da (Toshkent vaqti) tonggi salomlashuv, hol-ahvol so‘rash hamda ulangan kanal statistikasi va grafik rasmi avtomatik yuboriladi.\n' +
-                  '📢 Kanal ulash uchun botni kanalingizga admin qiling yoki kanaldan bitta postni menga forward qiling (yoki <code>/connect @kanal</code> yuboring).',
+                text: startText,
                 parse_mode: 'HTML',
                 reply_markup: {
                   keyboard: [
@@ -1473,15 +1937,26 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
             if (text === '💬 SUHBATLASHISH') {
               await tgCall('sendMessage', {
                 chat_id: msg.chat.id,
-                text: '💬 Tayyorman! Menga istalgan savol yoki xabar yozing.',
+                text:
+                  botLanguage === 'ru'
+                    ? '💬 Я на связи! Напишите любой вопрос или задачу.'
+                    : botLanguage === 'en'
+                      ? '💬 Ready! Send me any question or message.'
+                      : '💬 Tayyorman! Menga istalgan savol yoki xabar yozing.',
               });
               continue;
             }
 
             const history = ownerHistories.get(userId) ?? [];
             try {
+              const chatSysPrompt =
+                botLanguage === 'ru'
+                  ? 'Ты NEXUS AI MANAGER — личный AI-ассистент и дружелюбный собеседник OWNER. Отвечай естественно и тепло.'
+                  : botLanguage === 'en'
+                    ? 'You are NEXUS AI MANAGER — the personal AI assistant and friendly companion of OWNER. Reply naturally and warmly.'
+                    : "Sen NEXUS AI MANAGER — OWNER ning shaxsiy AI yordamchisi va do'stona suhbatdoshisan. Tabiiy va samimiy o'zbek tilida javob ber.";
               const { reply } = await generateUnifiedReply(
-                "Sen NEXUS AI MANAGER — OWNER ning shaxsiy AI yordamchisi va do'stona suhbatdoshisan. Tabiiy va samimiy o'zbek tilida javob ber.",
+                chatSysPrompt,
                 text,
                 history
               );
@@ -1512,7 +1987,10 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
     if (hour === 7 && minute <= 4 && lastDailyMorningReportDate !== dateStr) {
       lastDailyMorningReportDate = dateStr;
       saveRuntimeChannels();
-      await sendMorningGreetingAndStats(token, Array.from(allowedOwners), { respectStopAll: true });
+      await sendMorningGreetingAndStats(token, Array.from(allowedOwners), {
+        respectStopAll: true,
+        language: botLanguage,
+      });
     }
   };
 
@@ -1660,6 +2138,28 @@ async function startServer() {
     res.json({ channels: list });
   });
 
+  app.get('/api/studio/bot-settings', (_req: Request, res: Response) => {
+    const { owner1, owner2 } = getConfiguredOwners();
+    res.json({
+      botLanguage,
+      owner1Id: owner1 > 0 ? owner1 : null,
+      owner2Id: owner2 > 0 ? owner2 : null,
+      owner1Started: owner1 > 0 ? ownerBotStartedMap.get(owner1) ?? null : null,
+      owner2Started: owner2 > 0 ? ownerBotStartedMap.get(owner2) ?? null : null,
+    });
+  });
+
+  app.post('/api/studio/bot-settings', async (req: Request, res: Response) => {
+    const nextLang = normalizeBotLang(req.body?.botLanguage);
+    botLanguage = nextLang;
+    saveRuntimeChannels();
+    const token = process.env.BOT_TOKEN?.trim();
+    if (token) {
+      await syncBotCommands(token, nextLang);
+    }
+    res.json({ ok: true, botLanguage });
+  });
+
   app.post('/api/studio/channels/connect', async (req: Request, res: Response) => {
     const token = process.env.BOT_TOKEN?.trim();
     if (!token) {
@@ -1673,6 +2173,14 @@ async function startServer() {
     }
     try {
       const channel = await connectChannelByIdentifier(token, identifier);
+      const { allowed } = getConfiguredOwners();
+      if (allowed.size > 0) {
+        void notifyOwners(
+          token,
+          Array.from(allowed),
+          `📢 <b>Kanal ulandi:</b> ${channel.title} (<code>${channel.chatId}</code>)`
+        );
+      }
       res.json({ channel });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Kanalni ulab bo‘lmadi.' });
@@ -1706,9 +2214,11 @@ async function startServer() {
       res.status(403).json({ error: 'Ruxsat berilmagan.' });
       return;
     }
+    const requestedLang = req.body?.language ? normalizeBotLang(req.body.language) : botLanguage;
     try {
       const result = await sendMorningGreetingAndStats(token, Array.from(allowed), {
         respectStopAll: false,
+        language: requestedLang,
       });
       res.json({ ok: true, ...result });
     } catch (err) {
@@ -1735,6 +2245,7 @@ async function startServer() {
     const numPostId = Number(postId);
     const cleanContent = String(content ?? '').trim();
     const cleanImage = typeof imageDataUrl === 'string' && imageDataUrl.startsWith('data:image/') ? imageDataUrl : null;
+    const { allowed } = getConfiguredOwners();
 
     if (!Number.isInteger(numChannelId) || numChannelId === 0) {
       res.status(400).json({ error: 'Avval yuqoridan Telegram kanalni ulang yoki tanlang.' });
@@ -1767,18 +2278,42 @@ async function startServer() {
       if (Number.isInteger(numPostId)) {
         publishedPostLocks.add(numPostId);
       }
+      const ch = connectedChannels.get(numChannelId);
+      const chTitle = ch?.title || String(numChannelId);
+
       setTimeout(() => {
-        void sendChannelPost(token, numChannelId, cleanContent, cleanImage).catch((err) => {
-          console.error('Scheduled publish error:', err);
-        });
+        void sendChannelPost(token, numChannelId, cleanContent, cleanImage)
+          .then(async (pubRes) => {
+            if (allowed.size > 0) {
+              const linkPart = pubRes.link ? `\n🔗 ${pubRes.link}` : '';
+              await notifyOwners(
+                token,
+                Array.from(allowed),
+                `✅ <b>Rejalashtirilgan post joylandi!</b>\n📢 Kanal: <b>${chTitle}</b>${linkPart}`
+              );
+            }
+          })
+          .catch((err) => {
+            console.error('Scheduled publish error:', err);
+          });
       }, Math.min(delayMs, 2147483647));
 
-      const ch = connectedChannels.get(numChannelId);
+      const notifyResult =
+        allowed.size > 0
+          ? await notifyOwners(
+              token,
+              Array.from(allowed),
+              `⏰ <b>Post rejalashtirildi</b>\n📢 Kanal: <b>${chTitle}</b>\n🕒 Vaqt: <code>${rawTime}</code>`
+            )
+          : { notified: 0, skippedOwnerIds: [] as number[] };
+
       res.json({
         ok: true,
         scheduled: true,
         scheduledFor: rawTime,
-        channelTitle: ch?.title || String(numChannelId),
+        channelTitle: chTitle,
+        ownersNotified: notifyResult.notified,
+        skippedOwnerIds: notifyResult.skippedOwnerIds,
       });
       return;
     }
@@ -1790,12 +2325,26 @@ async function startServer() {
     try {
       const result = await sendChannelPost(token, numChannelId, cleanContent, cleanImage);
       const ch = connectedChannels.get(numChannelId);
+      const chTitle = ch?.title || String(numChannelId);
+
+      const linkPart = result.link ? `\n🔗 ${result.link}` : '';
+      const notifyResult =
+        allowed.size > 0
+          ? await notifyOwners(
+              token,
+              Array.from(allowed),
+              `✅ <b>Kanalga yangi post joylandi!</b>\n📢 Kanal: <b>${chTitle}</b>${linkPart}`
+            )
+          : { notified: 0, skippedOwnerIds: [] as number[] };
+
       res.json({
         ok: true,
         scheduled: false,
         messageId: result.messageId,
         link: result.link,
-        channelTitle: ch?.title || String(numChannelId),
+        channelTitle: chTitle,
+        ownersNotified: notifyResult.notified,
+        skippedOwnerIds: notifyResult.skippedOwnerIds,
       });
     } catch (err) {
       if (Number.isInteger(numPostId)) {
@@ -1856,7 +2405,7 @@ async function startServer() {
       topic = '',
       channelTitle = '',
       channelTopic = '',
-      writingStyle = 'Tabiiy, samimiy, tushunarli va professional',
+      language = 'uz',
     } = req.body ?? {};
     const cleanTopic = String(topic).trim();
     if (!cleanTopic) {
@@ -1864,25 +2413,18 @@ async function startServer() {
       return;
     }
 
-    const channelLines = [
-      channelTitle ? `Kanal nomi: ${channelTitle}` : null,
-      channelTopic ? `Kanal yo'nalishi: ${channelTopic}` : null,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const systemInstruction =
-      "Sen professional Telegram kanal muharriri va kopirayterisan. Javobni toza, ravon va tabiiy o'zbek tilida yoz.\n" +
-      "QAT'IY QOIDALAR:\n" +
-      "1) Postni HECH QACHON 'AI bilan', 'Sun'iy intellekt bilan', 'Sun'iy intellekt yordamida' yoki shunga o'xshash iboralar bilan boshlama.\n" +
-      "2) Agar foydalanuvchi mavzusida AI yoki texnologiya so'ralmagan bo'lsa, matnda AI, algoritm, texnologiya, robot yoki bot haqida UMUMAN gapirma — faqat berilgan mavzuning o'zini yorit.\n" +
-      '3) Ortiqcha Markdown yulduzchalar (**) o‘rniga toza sarlavha, chiroyli abzaslar va mavzuga 100% mos 3-4 ta hashtag yoz.';
-
-    const prompt = `${channelLines ? `${channelLines}\n` : ''}Uslub: ${writingStyle}\nKontent turi: ${preset}\nMavzu: ${cleanTopic}\n\nFaqat "${cleanTopic}" mavzusi haqida Telegram kanali uchun tayyor, qiziqarli va jonli o'zbekcha post yoz.`;
+    const postLang = normalizeBotLang(language);
+    const { systemInstruction, prompt } = buildTelegramPostInstructions(
+      postLang,
+      String(preset),
+      cleanTopic,
+      channelTitle ? String(channelTitle) : undefined
+    );
+    const extraTopicNote = channelTopic ? `\nChannel focus: ${channelTopic}` : '';
 
     try {
-      const result = await generateUnifiedReply(systemInstruction, prompt);
-      res.json({ content: result.reply, provider: result.provider });
+      const result = await generateUnifiedReply(systemInstruction, `${prompt}${extraTopicNote}`);
+      res.json({ content: result.reply, provider: result.provider, language: postLang });
     } catch (err) {
       const status = err instanceof GroqApiError ? err.status : 500;
       const message = err instanceof Error ? err.message : 'AI xatosi';

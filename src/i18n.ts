@@ -67,6 +67,8 @@ export interface Translations {
     channelHelper: string;
     connectedBadgePrefix: string;
     contentType: string;
+    postLanguageLabel: string;
+    langNames: Record<AppLang, string>;
     presets: Record<string, string>;
     topicLabel: string;
     topicPlaceholder: string;
@@ -113,8 +115,10 @@ export interface Translations {
     assistantPlaceholder: string;
     dailyCardTitle: string;
     dailyCardDesc: string;
+    reportLanguageLabel: string;
     dailyCardBtn: string;
     dailyCardSending: string;
+    skippedOwnersNote: (ids: number[]) => string;
     analyticsTitle: string;
     analyticsDesc: string;
     auditTitle: string;
@@ -228,6 +232,8 @@ export const I18N: Record<AppLang, Translations> = {
         'Botni Telegram kanalingizga admin qiling, so‘ng https://t.me/kanal_nomi havolasi yoki @username ni kiriting (yoki botga kanal postini forward qiling).',
       connectedBadgePrefix: 'Ulangan:',
       contentType: 'Kontent turi',
+      postLanguageLabel: 'Post tili',
+      langNames: { uz: 'O‘zbekcha', ru: 'Русский', en: 'English' },
       presets: {
         professional: 'Professional post',
         motivational: 'Motivatsion post',
@@ -282,8 +288,11 @@ export const I18N: Record<AppLang, Translations> = {
       dailyCardTitle: 'Har kuni 07:00 (Toshkent) — Salomlashuv, Statistika va Grafik',
       dailyCardDesc:
         'Har kuni soat 07:00 da bot ikkala egaga tonggi salomlashuv, hol-ahvol so‘rovi hamda ulangan kanal statistikasi va grafik PNG rasmini yuboradi.',
+      reportLanguageLabel: 'Hisobot va Bot tili:',
       dailyCardBtn: '07:00 Hisobot & Grafikni hozir yuborish',
       dailyCardSending: 'Yuborilmoqda...',
+      skippedOwnersNote: (ids) =>
+        `ID ${ids.join(', ')} hali Telegram botga /start bosmagan. Ikkala egaga ham borishi uchun o‘sha profil botda bir marta /start bossin.`,
       analyticsTitle: 'Telegram Bot API Statistika Shaffofligi',
       analyticsDesc:
         'Bot API obunachilar soni va bot orqali chiqarilgan postlar sonini aniq oladi. Post ko‘rishlari (views) va forwards Bot API tomonidan berilmagani sababli, tizim ularni sun’iy ko‘rsatmaydi va hisobotda aniq izohlaydi.',
@@ -400,6 +409,8 @@ export const I18N: Record<AppLang, Translations> = {
         'Добавьте бота администратором в канал, затем введите ссылку https://t.me/... или @username (либо перешлите боту пост из канала).',
       connectedBadgePrefix: 'Подключён:',
       contentType: 'Тип контента',
+      postLanguageLabel: 'Язык поста',
+      langNames: { uz: 'O‘zbekcha', ru: 'Русский', en: 'English' },
       presets: {
         professional: 'Профессиональный пост',
         motivational: 'Мотивационный пост',
@@ -454,8 +465,11 @@ export const I18N: Record<AppLang, Translations> = {
       dailyCardTitle: 'Ежедневно в 07:00 (Ташкент) — Приветствие, Статистика и График',
       dailyCardDesc:
         'Каждый день в 07:00 бот отправляет обоим владельцам утреннее приветствие, опрос самочувствия, а также статистику каналов с PNG-графиком.',
+      reportLanguageLabel: 'Язык отчётов и бота:',
       dailyCardBtn: 'Отправить отчёт и график сейчас',
       dailyCardSending: 'Отправка...',
+      skippedOwnersNote: (ids) =>
+        `ID ${ids.join(', ')} ещё не нажал /start в Telegram-боте. Чтобы отчёты и графики доходили обоим, откройте бота с этого аккаунта и нажмите /start.`,
       analyticsTitle: 'Прозрачность статистики Telegram Bot API',
       analyticsDesc:
         'Bot API точно получает число подписчиков и количество постов через бота. Просмотры (views) и пересылки Bot API не предоставляет, поэтому система не выдумывает цифры.',
@@ -572,6 +586,8 @@ export const I18N: Record<AppLang, Translations> = {
         'Make the bot an admin in your Telegram channel, then enter its https://t.me/... link or @username (or forward a channel post to the bot).',
       connectedBadgePrefix: 'Connected:',
       contentType: 'Content type',
+      postLanguageLabel: 'Post language',
+      langNames: { uz: 'O‘zbekcha', ru: 'Русский', en: 'English' },
       presets: {
         professional: 'Professional post',
         motivational: 'Motivational post',
@@ -626,8 +642,11 @@ export const I18N: Record<AppLang, Translations> = {
       dailyCardTitle: 'Daily 07:00 (Tashkent) — Greeting, Stats & Chart',
       dailyCardDesc:
         'Every day at 07:00 Tashkent time, the bot sends both owners a morning greeting, mood check-in, and connected channel stats with a PNG chart.',
+      reportLanguageLabel: 'Report & Bot language:',
       dailyCardBtn: 'Send 07:00 Report & Chart Now',
       dailyCardSending: 'Sending...',
+      skippedOwnersNote: (ids) =>
+        `ID ${ids.join(', ')} hasn’t pressed /start in the Telegram bot yet. Open the bot from that account and press /start once so both owners receive graphics & reports.`,
       analyticsTitle: 'Telegram Bot API Stats Transparency',
       analyticsDesc:
         'Telegram Bot API provides exact subscriber counts and bot-published post counts. Views and forwards are not exposed by Bot API, so no fake numbers are shown.',

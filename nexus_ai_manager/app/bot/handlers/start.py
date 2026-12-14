@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from aiogram import F, Router
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 
@@ -93,3 +93,19 @@ async def cb_menu_home(
             reply_markup=owner_panel_inline(stop_all_active=stopped, web_app_url=settings.web_app_url),
         )
     await callback.answer()
+
+
+@router.message(Command("help"))
+async def cmd_help(message: Message) -> None:
+    await message.answer(
+        "📚 <b>NEXUS AI MANAGER Buyruqlar va Namunalar</b>\n\n"
+        "• <code>/start</code> — Bosh menyu va ilovani ochish\n"
+        "• <code>/help</code> — Buyruqlar ro'yxati\n"
+        "• <code>/hisobot</code> — Kunlik statistika va grafik PNG\n"
+        "• <code>/post Shirinliklar haqida</code> — Mavzu bo'yicha post\n"
+        "• <code>/kanal</code> — Ulangan kanallar\n"
+        "• <code>/connect @kanal</code> — Kanal ulash\n"
+        "• <code>/reja</code> — Kunlik reja\n"
+        "• <code>/til</code> — Tilni tanlash (UZ / RU / EN)",
+        parse_mode="HTML",
+    )

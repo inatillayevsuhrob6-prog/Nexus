@@ -8,7 +8,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.fsm.storage.redis import RedisStorage
-from aiogram.types import ErrorEvent
+from aiogram.types import BotCommand, ErrorEvent
 from redis.asyncio import Redis
 
 from app.bot.handlers import (
@@ -167,6 +167,19 @@ async def main() -> None:
                     existing.full_name = full_name
                 if username:
                     existing.username = username
+
+    await bot.set_my_commands(
+        [
+            BotCommand(command="start", description="Asosiy menyu va veb-ilovani ochish"),
+            BotCommand(command="help", description="Barcha buyruqlar va namunalar ro'yxati"),
+            BotCommand(command="hisobot", description="Kunlik statistika va grafik PNG olish"),
+            BotCommand(command="post", description="Mavzu bo'yicha kanal postini yaratish"),
+            BotCommand(command="kanal", description="Ulangan Telegram kanallarni ko'rish"),
+            BotCommand(command="connect", description="Kanalni ulash (/connect @kanal)"),
+            BotCommand(command="reja", description="Bugungi kunlik reja tuzish"),
+            BotCommand(command="til", description="Bot va hisobot tilini tanlash (UZ/RU/EN)"),
+        ]
+    )
 
     scheduler.start()
     await scheduler.recover_pending_jobs()
