@@ -35,7 +35,7 @@ async def cmd_start(
     owner_telegram_id: int,
 ) -> None:
     await state.clear()
-    role_tag = "OWNER #1" if owner_telegram_id == settings.owner_id_1 else "OWNER #2"
+    role_tag = "OWNER #1"
     user = message.from_user
     profile_name = (user.full_name if user and user.full_name else None) or f"ID {owner_telegram_id}"
     username_part = f" (@{user.username})" if user and user.username else ""

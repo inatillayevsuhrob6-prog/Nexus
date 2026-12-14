@@ -77,7 +77,7 @@ async function findFreeTopicPhoto(
   preset = 'professional'
 ): Promise<{ imageDataUrl: string; promptUsed: string; provider: 'free_openverse' }> {
   let primaryQuery = topic.trim();
-  let secondaryQuery = 'minimalist aesthetic';
+  let secondaryQuery = 'minimalist editorial photo';
 
   try {
     const raw = await callGroqChat(
@@ -85,7 +85,7 @@ async function findFreeTopicPhoto(
         {
           role: 'system',
           content:
-            'Convert any Uzbek/Russian/English post topic into two short English photo search queries for stock photography. Return ONLY JSON: {"primary":"2-3 concrete visual words","secondary":"1-2 broader words"}. Example for "shirinlik haqida": {"primary":"chocolate cake pastry","secondary":"bakery dessert"}.',
+            'Convert any Uzbek/Russian/English post topic into two crisp English stock-photo search phrases (2-4 concrete visual nouns, NO adjectives like best/good, NO abstract words like success/tips). Return ONLY JSON: {"primary":"...","secondary":"..."}. Example: "Shirinlik va pishiriq haqida" -> {"primary":"chocolate cake pastry bakery","secondary":"croissant dessert table"}.',
         },
         {
           role: 'user',
@@ -103,29 +103,80 @@ async function findFreeTopicPhoto(
   }
 
   const queries = Array.from(
-    new Set([primaryQuery, secondaryQuery, 'modern aesthetic photography'].map((q) => q.trim()).filter(Boolean))
+    new Set([primaryQuery, secondaryQuery].map((q) => q.trim()).filter(Boolean))
   );
+
+  interface OpenverseCandidate {
+    id?: string;
+    title?: string;
+    url?: string;
+    thumbnail?: string;
+    mature?: boolean;
+    width?: number;
+    height?: number;
+    tags?: Array<{ name?: string }>;
+  }
 
   for (const q of queries) {
     try {
-      const apiUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&mature=false&page_size=15`;
+      const apiUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&category=photograph&extension=jpg,png&mature=false&page_size=20`;
       const searchRes = await fetch(apiUrl, {
         headers: { 'User-Agent': 'NexusAIManager/1.0' },
         signal: AbortSignal.timeout(10000),
       });
       if (!searchRes.ok) continue;
-      const data = (await searchRes.json()) as {
-        results?: Array<{ id?: string; url?: string; thumbnail?: string; mature?: boolean }>;
-      };
-      const candidates = (data.results ?? []).filter(
-        (item) => !item.mature && item.id && (item.thumbnail || (item.url && !/\.svg(\?|$)/i.test(item.url)))
-      );
+      const data = (await searchRes.json()) as { results?: OpenverseCandidate[] };
+      const candidates = (data.results ?? []).filter((item) => {
+        if (item.mature || !item.id) return false;
+        if (item.width && item.width < 360) return false;
+        if (item.height && item.height < 280) return false;
+        return Boolean(item.thumbnail || (item.url && !/\.svg(\?|$)/i.test(item.url)));
+      });
       if (candidates.length === 0) continue;
 
-      // Shuffle top candidates so "Regenerate" returns fresh topic photos
-      const pool = candidates.slice(0, 10).sort(() => Math.random() - 0.5);
+      let ordered = candidates.slice(0, 12);
+      try {
+        const candidateList = ordered
+          .map((c, idx) => {
+            const tagList = (c.tags ?? [])
+              .map((t) => t.name)
+              .filter(Boolean)
+              .slice(0, 5)
+              .join(', ');
+            return `${idx}: ${(c.title || 'untitled').slice(0, 90)}${tagList ? ` [${tagList}]` : ''}`;
+          })
+          .join('\n');
 
-      for (const picked of pool.slice(0, 4)) {
+        const pickRaw = await callGroqChat(
+          [
+            {
+              role: 'system',
+              content:
+                'Pick ONLY photo indices whose title/tags genuinely depict the requested topic cleanly (no diagrams, no screenshots, no alcohol/unrelated clutter unless requested). Return ONLY JSON: {"best":[idx1, idx2, idx3]}.',
+            },
+            {
+              role: 'user',
+              content: `Topic: ${topic}\nSearch query: ${q}\nCandidates:\n${candidateList}`,
+            },
+          ],
+          true
+        );
+        const pickCleaned = pickRaw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
+        const parsedPick = JSON.parse(pickCleaned) as { best?: number[] };
+        if (Array.isArray(parsedPick.best) && parsedPick.best.length > 0) {
+          const pickedItems = parsedPick.best
+            .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < ordered.length)
+            .map((idx) => ordered[idx]);
+          if (pickedItems.length > 0) {
+            const remaining = ordered.filter((item) => !pickedItems.includes(item));
+            ordered = [...pickedItems, ...remaining];
+          }
+        }
+      } catch {
+        // Keep original order if Groq ranking fails
+      }
+
+      for (const picked of ordered.slice(0, 6)) {
         const urlsToTry = [
           picked.url && !/\.svg(\?|$)/i.test(picked.url) ? picked.url : null,
           picked.thumbnail || (picked.id ? `https://api.openverse.org/v1/images/${picked.id}/thumb/` : null),
@@ -141,7 +192,7 @@ async function findFreeTopicPhoto(
             const ct = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
             if (!ct.startsWith('image/') || ct.includes('svg')) continue;
             const buf = Buffer.from(await imgRes.arrayBuffer());
-            if (buf.length < 3000 || buf.length > 4_000_000) continue;
+            if (buf.length < 4000 || buf.length > 4_000_000) continue;
             return {
               imageDataUrl: `data:${ct};base64,${buf.toString('base64')}`,
               promptUsed: q,
@@ -157,7 +208,7 @@ async function findFreeTopicPhoto(
     }
   }
 
-  throw new Error('Mavzuga mos bepul rasm topib bo‘lmadi. Boshqa mavzu bilan urinib ko‘ring.');
+  throw new Error('Mavzuga mos rasm topib bo‘lmadi. Boshqa mavzu bilan urinib ko‘ring.');
 }
 
 async function generateTopicImage(
@@ -1566,6 +1617,38 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 continue;
               }
 
+              if (cbData === 'cmd:hisobot') {
+                await sendMorningGreetingAndStats(token, Array.from(allowedOwners), {
+                  respectStopAll: false,
+                  language: botLanguage,
+                });
+                continue;
+              }
+
+              if (cbData === 'cmd:til') {
+                const langTitle =
+                  botLanguage === 'ru'
+                    ? '🌐 <b>Выберите язык для бота и ежедневных отчётов 07:00:</b>'
+                    : botLanguage === 'en'
+                      ? '🌐 <b>Choose the language for bot & 07:00 daily reports:</b>'
+                      : '🌐 <b>Bot va har kunlik 07:00 hisobotlar tilini tanlang:</b>';
+                await tgCall('sendMessage', {
+                  chat_id: chatId,
+                  text: langTitle,
+                  parse_mode: 'HTML',
+                  reply_markup: {
+                    inline_keyboard: [
+                      [
+                        { text: `${botLanguage === 'uz' ? '✓ ' : ''}🇺🇿 O‘zbekcha`, callback_data: 'lang:uz' },
+                        { text: `${botLanguage === 'ru' ? '✓ ' : ''}🇷🇺 Русский`, callback_data: 'lang:ru' },
+                        { text: `${botLanguage === 'en' ? '✓ ' : ''}🇺🇸 English`, callback_data: 'lang:en' },
+                      ],
+                    ],
+                  },
+                });
+                continue;
+              }
+
               if (cbData.startsWith('botpost_cancel:')) {
                 const draftKey = cbData.slice('botpost_cancel:'.length);
                 botPendingDrafts.delete(draftKey);
@@ -1842,21 +1925,47 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                   activeCh[0]?.title
                 );
                 const generated = await generateUnifiedReply(systemInstruction, prompt);
+                let topicImageDataUrl: string | null = null;
+                try {
+                  const imgRes = await generateTopicImage(cmdArg, generated.reply, 'professional');
+                  topicImageDataUrl = imgRes.imageDataUrl;
+                } catch {
+                  // Proceed with text-only draft if image lookup unavailable
+                }
                 const draftKey = `${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
-                botPendingDrafts.set(draftKey, { topic: cmdArg, content: generated.reply });
-                await tgCall('sendMessage', {
-                  chat_id: msg.chat.id,
-                  text: `${formatTelegramHtml(generated.reply)}\n\n—\n📌 <i>Tasdiqlash kutilmoqda</i>`,
-                  parse_mode: 'HTML',
-                  reply_markup: {
-                    inline_keyboard: [
-                      [
-                        { text: '✅ Kanalga joylash', callback_data: `botpost_pub:${draftKey}` },
-                        { text: '❌ Bekor qilish', callback_data: `botpost_cancel:${draftKey}` },
-                      ],
-                    ],
-                  },
+                botPendingDrafts.set(draftKey, {
+                  topic: cmdArg,
+                  content: generated.reply,
+                  imageDataUrl: topicImageDataUrl,
                 });
+                const draftHtml = `${formatTelegramHtml(generated.reply)}\n\n—\n📌 <i>Tasdiqlash kutilmoqda</i>`;
+                const draftButtons = {
+                  inline_keyboard: [
+                    [
+                      { text: '✅ Kanalga joylash', callback_data: `botpost_pub:${draftKey}` },
+                      { text: '❌ Bekor qilish', callback_data: `botpost_cancel:${draftKey}` },
+                    ],
+                  ],
+                };
+                const matchImg = topicImageDataUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+                if (matchImg && draftHtml.length <= 1024) {
+                  const mime = matchImg[1];
+                  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : 'png';
+                  const form = new FormData();
+                  form.append('chat_id', String(msg.chat.id));
+                  form.append('caption', draftHtml);
+                  form.append('parse_mode', 'HTML');
+                  form.append('reply_markup', JSON.stringify(draftButtons));
+                  form.append('photo', new Blob([new Uint8Array(Buffer.from(matchImg[2], 'base64'))], { type: mime }), `draft.${ext}`);
+                  await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: 'POST', body: form });
+                } else {
+                  await tgCall('sendMessage', {
+                    chat_id: msg.chat.id,
+                    text: draftHtml,
+                    parse_mode: 'HTML',
+                    reply_markup: draftButtons,
+                  });
+                }
               } catch (err) {
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
@@ -1897,7 +2006,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
             }
 
             if (cmdName === '/start' || text === '🏠 BOSH MENYU') {
-              const ownerLabel = role === 'owner1' ? 'OWNER #1' : 'OWNER #2';
+              const ownerLabel = 'OWNER #1';
               const profileLine = senderName
                 ? `${ownerLabel} · ${senderName}${msg.from.username ? ` (@${msg.from.username})` : ''}`
                 : ownerLabel;
@@ -1905,43 +2014,34 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 botLanguage === 'ru'
                   ? '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
                     `👑 <b>${profileLine}</b>\n` +
-                    '💬 Общайтесь со мной прямо здесь или откройте веб-панель кнопкой <b>🌐 ILOVANI OCHISH</b>!\n\n' +
-                    '☀️ Каждый день в <b>07:00</b> (Ташкент) бот отправляет обоим владельцам приветствие, опрос настроения, статистику и PNG-график.\n' +
-                    '⌨️ Введите <code>/</code> чтобы увидеть все команды (/help, /hisobot, /post, /connect, /til).'
+                    '💬 Общайтесь со мной прямо здесь или откройте сайт кнопкой ниже!\n\n' +
+                    '☀️ Каждый день в <b>07:00</b> (Ташкент) бот отправляет обоим владельцам приветствие, статистику и PNG-график.\n' +
+                    '⌨️ Введите <code>/</code> для списка команд (/help, /hisobot, /post, /connect, /til).'
                   : botLanguage === 'en'
                     ? '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
                       `👑 <b>${profileLine}</b>\n` +
-                      '💬 Chat with me directly here or open the console via <b>🌐 ILOVANI OCHISH</b>!\n\n' +
-                      '☀️ Every day at <b>07:00</b> (Tashkent), both owners receive a morning greeting, mood check-in, and channel stats PNG chart.\n' +
-                      '⌨️ Type <code>/</code> to browse all commands (/help, /hisobot, /post, /connect, /til).'
+                      '💬 Chat with me here or open the web console below!\n\n' +
+                      '☀️ Every day at <b>07:00</b> (Tashkent), both owners receive a morning greeting, channel stats, and PNG chart.\n' +
+                      '⌨️ Type <code>/</code> to view all commands (/help, /hisobot, /post, /connect, /til).'
                     : '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
                       `👑 <b>${profileLine}</b>\n` +
-                      '💬 Men bilan shu yerda bevosita gaplashishingiz yoki <b>🌐 ILOVANI OCHISH</b> tugmasi orqali saytdan suhbatlashishingiz mumkin!\n\n' +
-                      '☀️ Har kuni soat <b>07:00</b> da (Toshkent vaqti) ikkala OWNER ga ham tonggi salomlashuv, hol-ahvol so‘rash hamda ulangan kanal statistikasi va grafik rasmi avtomatik yuboriladi.\n' +
+                      '💬 Men bilan shu yerda gaplashishingiz yoki quyidagi tugma orqali saytni ochishingiz mumkin!\n\n' +
+                      '☀️ Har kuni soat <b>07:00</b> da (Toshkent vaqti) ikkala OWNER ga ham tonggi salomlashuv, kanal statistikasi va grafik rasmi avtomatik keladi.\n' +
                       '⌨️ Yozish joyiga <code>/</code> qo‘ysangiz barcha buyruqlar namunasi chiqadi (/help, /hisobot, /post, /connect, /til).';
 
               await tgCall('sendMessage', {
                 chat_id: msg.chat.id,
                 text: startText,
                 parse_mode: 'HTML',
-                reply_markup: {
-                  keyboard: [
-                    [
-                      { text: '🌐 ILOVANI OCHISH', web_app: { url: appUrl } },
-                      { text: '💬 SUHBATLASHISH' },
-                    ],
-                    [{ text: '📊 BUGUNGI HISOBOT' }, { text: '🏠 BOSH MENYU' }],
-                  ],
-                  resize_keyboard: true,
-                },
-              });
-              await tgCall('sendMessage', {
-                chat_id: msg.chat.id,
-                text: `🌐 Saytni ochib AI bilan suhbatlashish (${appUrl}):`,
+                disable_web_page_preview: true,
                 reply_markup: {
                   inline_keyboard: [
                     [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
                     [{ text: '🌐 Brauzerda ochish', url: appUrl }],
+                    [
+                      { text: '📊 Bugungi hisobot', callback_data: 'cmd:hisobot' },
+                      { text: '🌐 Til / Language', callback_data: 'cmd:til' },
+                    ],
                   ],
                 },
               });
@@ -1998,7 +2098,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
 
   const checkDailyMorningSchedule = async () => {
     const { dateStr, hour, minute } = getTashkentClock();
-    if (hour === 7 && minute <= 4 && lastDailyMorningReportDate !== dateStr) {
+    if (hour === 7 && minute <= 15 && lastDailyMorningReportDate !== dateStr) {
       lastDailyMorningReportDate = dateStr;
       saveRuntimeChannels();
       await sendMorningGreetingAndStats(token, Array.from(allowedOwners), {
