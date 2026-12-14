@@ -71,13 +71,140 @@ function getGeminiApiKey(): string | null {
   return null;
 }
 
+const WATERMARK_DOMAIN_RE =
+  /shutterstock|dreamstime|alamy|istockphoto|depositphotos|123rf|gettyimages|vecteezy|stockcake|stockadobe|adobe\.com|bigstock/i;
+
+async function fetchValidImageDataUrl(
+  imgUrl: string,
+  timeoutMs = 7000,
+  extraHeaders: Record<string, string> = {}
+): Promise<string | null> {
+  try {
+    const imgRes = await fetch(imgUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; NexusAIManager/1.0; +https://nexus-1nns.onrender.com)',
+        ...extraHeaders,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!imgRes.ok) return null;
+    const ct = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!ct.startsWith('image/') || ct.includes('svg')) return null;
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    if (buf.length < 4000 || buf.length > 4_000_000) return null;
+    return `data:${ct};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+async function searchDuckDuckGoPhotos(
+  query: string,
+  topic: string
+): Promise<Array<{ title: string; image?: string; thumbnail?: string }>> {
+  try {
+    const pageRes = await fetch(
+      `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
+      {
+        headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36' },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!pageRes.ok) return [];
+    const html = await pageRes.text();
+    const vqdMatch = html.match(/vqd=['"]?([0-9-]+)['"]?/);
+    if (!vqdMatch?.[1]) return [];
+
+    const apiRes = await fetch(
+      `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(query)}&vqd=${encodeURIComponent(vqdMatch[1])}&f=,,,&p=1`,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36',
+          Referer: 'https://duckduckgo.com/',
+        },
+        signal: AbortSignal.timeout(8000),
+      }
+    );
+    if (!apiRes.ok) return [];
+    const json = (await apiRes.json()) as {
+      results?: Array<{ title?: string; image?: string; thumbnail?: string; width?: number; height?: number }>;
+    };
+
+    const clean = (json.results ?? []).filter((r) => {
+      if (!r.image && !r.thumbnail) return false;
+      if (r.image && WATERMARK_DOMAIN_RE.test(r.image)) return false;
+      if (r.title && WATERMARK_DOMAIN_RE.test(r.title)) return false;
+      if (r.width && r.width < 320) return false;
+      if (r.height && r.height < 240) return false;
+      return true;
+    });
+
+    if (clean.length <= 1) return clean.map((r) => ({ title: r.title || '', image: r.image, thumbnail: r.thumbnail }));
+
+    let ordered = clean.slice(0, 14);
+    try {
+      const list = ordered.map((c, i) => `${i}: ${(c.title || 'photo').slice(0, 95)}`).join('\n');
+      const pickRaw = await callGroqChat(
+        [
+          {
+            role: 'system',
+            content:
+              'Pick up to 5 photo indices whose title cleanly matches the requested topic (prefer real high-quality scenes; avoid text graphics/watermarks/memes). Return ONLY JSON: {"best":[idx1, idx2, ...]}.',
+          },
+          { role: 'user', content: `Topic: ${topic}\nQuery: ${query}\nCandidates:\n${list}` },
+        ],
+        true
+      );
+      const parsed = JSON.parse(pickRaw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim()) as {
+        best?: number[];
+      };
+      if (Array.isArray(parsed.best) && parsed.best.length > 0) {
+        const chosen = parsed.best
+          .filter((i) => Number.isInteger(i) && i >= 0 && i < ordered.length)
+          .map((i) => ordered[i]);
+        if (chosen.length > 0) {
+          const rest = ordered.filter((x) => !chosen.includes(x));
+          const rotatedChosen = [...chosen].sort(() => Math.random() - 0.5);
+          ordered = [...rotatedChosen, ...rest];
+        }
+      }
+    } catch {
+      // Keep default DDG ranking
+    }
+    return ordered.map((r) => ({ title: r.title || '', image: r.image, thumbnail: r.thumbnail }));
+  } catch {
+    return [];
+  }
+}
+
+async function searchWikipediaPhotos(query: string): Promise<string[]> {
+  try {
+    const res = await fetch(
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=8&prop=pageimages&pithumbsize=960&format=json`,
+      {
+        headers: { 'User-Agent': 'NexusAIManager/1.0 (https://nexus-1nns.onrender.com)' },
+        signal: AbortSignal.timeout(7000),
+      }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      query?: { pages?: Record<string, { thumbnail?: { source?: string } }> };
+    };
+    return Object.values(data.query?.pages ?? {})
+      .map((p) => p.thumbnail?.source)
+      .filter((u): u is string => Boolean(u && !/\.svg(\?|$)/i.test(u)));
+  } catch {
+    return [];
+  }
+}
+
 async function findFreeTopicPhoto(
   topic: string,
   postContent = '',
   preset = 'professional'
 ): Promise<{ imageDataUrl: string; promptUsed: string; provider: 'free_openverse' }> {
   let primaryQuery = topic.trim();
-  let secondaryQuery = 'minimalist editorial photo';
+  let secondaryQuery = topic.trim();
 
   try {
     const raw = await callGroqChat(
@@ -85,7 +212,7 @@ async function findFreeTopicPhoto(
         {
           role: 'system',
           content:
-            'Convert any Uzbek/Russian/English post topic into two crisp English stock-photo search phrases (2-4 concrete visual nouns, NO adjectives like best/good, NO abstract words like success/tips). Return ONLY JSON: {"primary":"...","secondary":"..."}. Example: "Shirinlik va pishiriq haqida" -> {"primary":"chocolate cake pastry bakery","secondary":"croissant dessert table"}.',
+            'Convert any Uzbek/Russian/English post topic into two crisp 2-4 word English visual photography search queries (concrete subjects, NO abstract words). Return ONLY JSON: {"primary":"...","secondary":"..."}. Examples: "pishiriq" -> {"primary":"fresh bakery pastries","secondary":"homemade baked cake"}; "motivatsiya" -> {"primary":"sunrise mountain climber","secondary":"focused workspace notebook"}; "dasturlash" -> {"primary":"software developer laptop code","secondary":"modern tech workspace"}.',
         },
         {
           role: 'user',
@@ -103,103 +230,56 @@ async function findFreeTopicPhoto(
   }
 
   const queries = Array.from(
-    new Set([primaryQuery, secondaryQuery].map((q) => q.trim()).filter(Boolean))
+    new Set([primaryQuery, secondaryQuery, topic.trim()].map((q) => q.trim()).filter(Boolean))
   );
 
-  interface OpenverseCandidate {
-    id?: string;
-    title?: string;
-    url?: string;
-    thumbnail?: string;
-    mature?: boolean;
-    width?: number;
-    height?: number;
-    tags?: Array<{ name?: string }>;
+  // 1. DuckDuckGo image search + fast Bing CDN thumbnails (broadest topic coverage)
+  for (const q of queries.slice(0, 2)) {
+    const ddgHits = await searchDuckDuckGoPhotos(q, topic);
+    for (const hit of ddgHits.slice(0, 6)) {
+      for (const u of [hit.image, hit.thumbnail].filter((x): x is string => Boolean(x))) {
+        const dataUrl = await fetchValidImageDataUrl(u, 6000);
+        if (dataUrl) {
+          return { imageDataUrl: dataUrl, promptUsed: q, provider: 'free_openverse' };
+        }
+      }
+    }
   }
 
+  // 2. Wikipedia PageImages (reliable Wikimedia CDN)
   for (const q of queries) {
+    const wikiUrls = await searchWikipediaPhotos(q);
+    for (const u of wikiUrls.slice(0, 5)) {
+      const dataUrl = await fetchValidImageDataUrl(u, 6000, {
+        'User-Agent': 'NexusAIManager/1.0 (https://nexus-1nns.onrender.com)',
+      });
+      if (dataUrl) {
+        return { imageDataUrl: dataUrl, promptUsed: q, provider: 'free_openverse' };
+      }
+    }
+  }
+
+  // 3. Openverse fallback (without extension filter so index stays fast)
+  for (const q of queries.slice(0, 2)) {
     try {
-      const apiUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&category=photograph&extension=jpg,png&mature=false&page_size=20`;
+      const apiUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&category=photograph&mature=false&page_size=12`;
       const searchRes = await fetch(apiUrl, {
-        headers: { 'User-Agent': 'NexusAIManager/1.0' },
-        signal: AbortSignal.timeout(10000),
+        headers: { 'User-Agent': 'NexusAIManager/1.0 (https://nexus-1nns.onrender.com)' },
+        signal: AbortSignal.timeout(7000),
       });
       if (!searchRes.ok) continue;
-      const data = (await searchRes.json()) as { results?: OpenverseCandidate[] };
-      const candidates = (data.results ?? []).filter((item) => {
-        if (item.mature || !item.id) return false;
-        if (item.width && item.width < 360) return false;
-        if (item.height && item.height < 280) return false;
-        return Boolean(item.thumbnail || (item.url && !/\.svg(\?|$)/i.test(item.url)));
-      });
-      if (candidates.length === 0) continue;
-
-      let ordered = candidates.slice(0, 12);
-      try {
-        const candidateList = ordered
-          .map((c, idx) => {
-            const tagList = (c.tags ?? [])
-              .map((t) => t.name)
-              .filter(Boolean)
-              .slice(0, 5)
-              .join(', ');
-            return `${idx}: ${(c.title || 'untitled').slice(0, 90)}${tagList ? ` [${tagList}]` : ''}`;
-          })
-          .join('\n');
-
-        const pickRaw = await callGroqChat(
-          [
-            {
-              role: 'system',
-              content:
-                'Pick ONLY photo indices whose title/tags genuinely depict the requested topic cleanly (no diagrams, no screenshots, no alcohol/unrelated clutter unless requested). Return ONLY JSON: {"best":[idx1, idx2, idx3]}.',
-            },
-            {
-              role: 'user',
-              content: `Topic: ${topic}\nSearch query: ${q}\nCandidates:\n${candidateList}`,
-            },
-          ],
-          true
-        );
-        const pickCleaned = pickRaw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
-        const parsedPick = JSON.parse(pickCleaned) as { best?: number[] };
-        if (Array.isArray(parsedPick.best) && parsedPick.best.length > 0) {
-          const pickedItems = parsedPick.best
-            .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < ordered.length)
-            .map((idx) => ordered[idx]);
-          if (pickedItems.length > 0) {
-            const remaining = ordered.filter((item) => !pickedItems.includes(item));
-            ordered = [...pickedItems, ...remaining];
-          }
-        }
-      } catch {
-        // Keep original order if Groq ranking fails
-      }
-
-      for (const picked of ordered.slice(0, 6)) {
+      const data = (await searchRes.json()) as {
+        results?: Array<{ id?: string; url?: string; thumbnail?: string; mature?: boolean }>;
+      };
+      for (const picked of (data.results ?? []).filter((i) => !i.mature).slice(0, 5)) {
         const urlsToTry = [
-          picked.url && !/\.svg(\?|$)/i.test(picked.url) ? picked.url : null,
           picked.thumbnail || (picked.id ? `https://api.openverse.org/v1/images/${picked.id}/thumb/` : null),
+          picked.url && !/\.svg(\?|$)/i.test(picked.url) ? picked.url : null,
         ].filter((u): u is string => Boolean(u));
-
-        for (const imgUrl of urlsToTry) {
-          try {
-            const imgRes = await fetch(imgUrl, {
-              headers: { 'User-Agent': 'NexusAIManager/1.0' },
-              signal: AbortSignal.timeout(7000),
-            });
-            if (!imgRes.ok) continue;
-            const ct = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-            if (!ct.startsWith('image/') || ct.includes('svg')) continue;
-            const buf = Buffer.from(await imgRes.arrayBuffer());
-            if (buf.length < 4000 || buf.length > 4_000_000) continue;
-            return {
-              imageDataUrl: `data:${ct};base64,${buf.toString('base64')}`,
-              promptUsed: q,
-              provider: 'free_openverse',
-            };
-          } catch {
-            // Try thumbnail or next candidate
+        for (const u of urlsToTry) {
+          const dataUrl = await fetchValidImageDataUrl(u, 6000);
+          if (dataUrl) {
+            return { imageDataUrl: dataUrl, promptUsed: q, provider: 'free_openverse' };
           }
         }
       }
