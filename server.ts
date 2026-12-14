@@ -8,7 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { createChannelStatsChartPng, type ChartPoint } from './serverCharts.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 const PROJECT_ROOT = path.resolve(process.cwd(), 'nexus_ai_manager');
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
@@ -1427,7 +1427,8 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
   const appUrl =
     process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
       ? process.env.APP_URL
-      : 'https://ais-pre-bafw4hdja7hzq4xgrto54i-881705901240.asia-east1.run.app';
+      : process.env.RENDER_EXTERNAL_URL ||
+        'https://ais-pre-bafw4hdja7hzq4xgrto54i-881705901240.asia-east1.run.app';
 
   const ownerHistories = new Map<number, Array<{ role: 'user' | 'assistant'; content: string }>>();
   const botPendingDrafts = new Map<string, { topic: string; content: string; imageDataUrl?: string | null }>();
