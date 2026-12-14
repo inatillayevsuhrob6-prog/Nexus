@@ -72,11 +72,120 @@ function getGeminiApiKey(): string | null {
 }
 
 const WATERMARK_DOMAIN_RE =
-  /shutterstock|dreamstime|alamy|istockphoto|depositphotos|123rf|gettyimages|vecteezy|stockcake|stockadobe|adobe\.com|bigstock/i;
+  /shutterstock|dreamstime|alamy|istockphoto|depositphotos|123rf|gettyimages|vecteezy|stockcake|stockadobe|adobe\.com|bigstock|megapixl|canstockphoto|agefotostock|colourbox|eyeem/i;
+
+const WIKIMEDIA_USER_AGENT =
+  'NexusAIManager/1.0 (https://nexus-1nns.onrender.com; mailto:dev@nexus.local)';
+
+const NON_TOPIC_PHOTO_RE =
+  /\b(diagram|flowchart|schematic|chart|graph|map of|coat of arms|flag of|logo|icon|emblem|seal|signature|screenshot|infobox|wikipedia|blank page|grave|tombstone|memorial|obituary|stamp|coin|certificate|nsfw|nude|lingerie|latex|bikini|fetish|porn|xxx|erotic|efta\d+|nara\b|subpoena|indictment|crime scene|police evidence|mug shot)\b/i;
+
+const PORTRAIT_BIO_RE =
+  /\b(portrait|headshot|selfie|mugshot|bust of|statue of|politician|prime minister|president|senator|governor|member of parliament|actor|actress|singer|musician|born \d{4}|was an?\b|is an?\b[^.]{0,40}\b(engineer|developer|programmer|politician|actor|writer|businessman|scientist|founder|author|journalist|artist))\b/i;
+
+const CAMERA_FILENAME_RE = /^(?:img|dsc|dscf|dscn|pxl|p\d{3}|efta|photo_?|image_?)[_-]?\d+/i;
+
+const TOPIC_ALLOWS_PEOPLE_RE =
+  /\b(inson|odam|odamlar|portret|shaxs|rahbar|jamoa|sportchi|aktyor|prezident|people|person|portrait|team|man|woman|crowd|human|athlete|человек|люди|портрет|команда)\b/i;
+
+const PERSON_QUERY_WORDS_RE =
+  /\b(developer|developers|programmer|programmers|chef|chefs|baker|bakers|doctor|doctors|businessman|businessmen|entrepreneur|entrepreneurs|athlete|athletes|teacher|teachers|student|students|founder|founders|ceo|man|men|woman|women|person|people|human|portrait|portraits|face|faces|selfie)\b/gi;
+
+const UZ_RU_VISUAL_TOPIC_MAP: Array<[RegExp, [string, string, string]]> = [
+  [/dastur|kod|program|coding|python|javascript|frontend|backend|it\b|texnolog/i, ['laptop source code', 'computer keyboard monitor', 'coding laptop']],
+  [/pishiriq|shirinlik|tort|bakery|pastry|cake|non|bulochka|выпеч/i, ['fresh bakery pastries', 'chocolate layered cake', 'artisan bread']],
+  [/biznes|tadbirkor|savdo|kompaniya|startup|бизнес/i, ['modern glass office', 'business workspace laptop', 'architecture office']],
+  [/moliya|pul|iqtisod|bank|invest|kripto|crypto|финанс/i, ['financial chart screen', 'gold coins finance', 'stock market']],
+  [/sport|fitnes|mashq|futbol|gym|тренир/i, ['gym fitness dumbbells', 'running track morning', 'sports stadium']],
+  [/sayohat|turizm|tog|dengiz|shahar|путешест/i, ['mountain valley sunrise', 'scenic travel road', 'travel landscape']],
+  [/salomat|tibbiyot|shifo|sog'liq|soglik|parhez|здоров/i, ['fresh healthy salad', 'morning yoga nature', 'healthy food']],
+  [/ovqat|taom|osh|restoran|kafe|еда|кухн/i, ['gourmet hot dish', 'restaurant table food', 'fresh meal']],
+  [/kofe|qahva|choy|coffee|tea/i, ['espresso latte coffee', 'coffee shop cup', 'fresh coffee']],
+  [/sun['’`]?iy intellekt|neyro|\bai\b|robot|ии\b|нейро/i, ['futuristic technology circuit', 'modern robotics lab', 'ai technology']],
+  [/kiberxavfsiz|xaker|server|tarmoq|cyber/i, ['server room data', 'network cables hardware', 'cybersecurity laptop']],
+  [/marketing|reklama|smm|brend/i, ['creative studio desk', 'smartphone social media', 'marketing laptop']],
+  [/avto|mashina|transport|авто|машин/i, ['modern sports car', 'highway car sunset', 'luxury car']],
+  [/ta['’`]?lim|o['’`]?qish|kitob|universitet|maktab|образов|книг/i, ['library study books', 'notebook pen desk', 'university library']],
+  [/tabiat|ekologiya|o['’`]?rmon|gul|природ/i, ['green forest sunlight', 'mountain lake nature', 'nature forest']],
+  [/motivatsiya|muvaffaqiyat|maqsad|reja|мотивац/i, ['mountain summit sunrise', 'morning notebook coffee', 'sunrise peak']],
+  [/musiqa|qo['’`]?shiq|gitara|музык/i, ['music studio microphone', 'acoustic guitar wood', 'music studio']],
+];
+
+const recentPhotoUrls: string[] = [];
+
+function rememberPickedUrl(url: string) {
+  if (!url) return;
+  const idx = recentPhotoUrls.indexOf(url);
+  if (idx !== -1) recentPhotoUrls.splice(idx, 1);
+  recentPhotoUrls.push(url);
+  if (recentPhotoUrls.length > 30) recentPhotoUrls.shift();
+}
+
+interface PhotoCandidate {
+  source: 'ddg' | 'wikimedia' | 'flickr' | 'openverse' | 'wikipedia';
+  title: string;
+  description: string;
+  imageUrls: string[];
+  headers?: Record<string, string>;
+  width?: number;
+  height?: number;
+}
+
+function stripHtmlTags(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function callPhotoHelperLlm(
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  jsonMode = false
+): Promise<string | null> {
+  if (getGroqApiKey()) {
+    try {
+      return await callGroqChat(messages, jsonMode);
+    } catch {
+      // Fall through to Gemini text helper if available
+    }
+  }
+
+  const gemKey = getGeminiApiKey();
+  if (gemKey) {
+    try {
+      const ai = new GoogleGenAI({
+        apiKey: gemKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const sys = messages.find((m) => m.role === 'system')?.content ?? '';
+      const usr = messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => m.content)
+        .join('\n\n');
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: usr,
+        config: {
+          systemInstruction: sys || undefined,
+          responseMimeType: jsonMode ? 'application/json' : undefined,
+        },
+      });
+      return response.text?.trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
 
 async function fetchValidImageDataUrl(
   imgUrl: string,
-  timeoutMs = 7000,
+  timeoutMs = 6500,
   extraHeaders: Record<string, string> = {}
 ): Promise<string | null> {
   try {
@@ -88,26 +197,24 @@ async function fetchValidImageDataUrl(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!imgRes.ok) return null;
+    if (/photo_unavailable|removed|deleted|placeholder/i.test(imgRes.url || '')) return null;
     const ct = (imgRes.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    if (!ct.startsWith('image/') || ct.includes('svg')) return null;
+    if (!ct.startsWith('image/') || ct.includes('svg') || ct.includes('gif')) return null;
     const buf = Buffer.from(await imgRes.arrayBuffer());
-    if (buf.length < 4000 || buf.length > 4_000_000) return null;
+    if (buf.length < 5000 || buf.length > 4_000_000) return null;
     return `data:${ct};base64,${buf.toString('base64')}`;
   } catch {
     return null;
   }
 }
 
-async function searchDuckDuckGoPhotos(
-  query: string,
-  topic: string
-): Promise<Array<{ title: string; image?: string; thumbnail?: string }>> {
+async function fetchDuckDuckGoCandidates(query: string): Promise<PhotoCandidate[]> {
   try {
     const pageRes = await fetch(
       `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
       {
-        headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36' },
-        signal: AbortSignal.timeout(8000),
+        headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36' },
+        signal: AbortSignal.timeout(4500),
       }
     );
     if (!pageRes.ok) return [];
@@ -119,10 +226,10 @@ async function searchDuckDuckGoPhotos(
       `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(query)}&vqd=${encodeURIComponent(vqdMatch[1])}&f=,,,&p=1`,
       {
         headers: {
-          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36',
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
           Referer: 'https://duckduckgo.com/',
         },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(4500),
       }
     );
     if (!apiRes.ok) return [];
@@ -130,72 +237,451 @@ async function searchDuckDuckGoPhotos(
       results?: Array<{ title?: string; image?: string; thumbnail?: string; width?: number; height?: number }>;
     };
 
-    const clean = (json.results ?? []).filter((r) => {
-      if (!r.image && !r.thumbnail) return false;
-      if (r.image && WATERMARK_DOMAIN_RE.test(r.image)) return false;
-      if (r.title && WATERMARK_DOMAIN_RE.test(r.title)) return false;
-      if (r.width && r.width < 320) return false;
-      if (r.height && r.height < 240) return false;
-      return true;
-    });
-
-    if (clean.length <= 1) return clean.map((r) => ({ title: r.title || '', image: r.image, thumbnail: r.thumbnail }));
-
-    let ordered = clean.slice(0, 14);
-    try {
-      const list = ordered.map((c, i) => `${i}: ${(c.title || 'photo').slice(0, 95)}`).join('\n');
-      const pickRaw = await callGroqChat(
-        [
-          {
-            role: 'system',
-            content:
-              'Pick up to 5 photo indices whose title cleanly matches the requested topic (prefer real high-quality scenes; avoid text graphics/watermarks/memes). Return ONLY JSON: {"best":[idx1, idx2, ...]}.',
-          },
-          { role: 'user', content: `Topic: ${topic}\nQuery: ${query}\nCandidates:\n${list}` },
-        ],
-        true
-      );
-      const parsed = JSON.parse(pickRaw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim()) as {
-        best?: number[];
-      };
-      if (Array.isArray(parsed.best) && parsed.best.length > 0) {
-        const chosen = parsed.best
-          .filter((i) => Number.isInteger(i) && i >= 0 && i < ordered.length)
-          .map((i) => ordered[i]);
-        if (chosen.length > 0) {
-          const rest = ordered.filter((x) => !chosen.includes(x));
-          const rotatedChosen = [...chosen].sort(() => Math.random() - 0.5);
-          ordered = [...rotatedChosen, ...rest];
-        }
-      }
-    } catch {
-      // Keep default DDG ranking
+    const out: PhotoCandidate[] = [];
+    for (const r of json.results ?? []) {
+      const urls = [r.image, r.thumbnail].filter((u): u is string => Boolean(u && !/\.svg(\?|$)/i.test(u)));
+      if (urls.length === 0) continue;
+      if (r.width && r.width < 360) continue;
+      if (r.height && r.height < 240) continue;
+      out.push({
+        source: 'ddg',
+        title: (r.title || '').trim(),
+        description: `search: ${query}`,
+        imageUrls: urls,
+        width: r.width,
+        height: r.height,
+      });
     }
-    return ordered.map((r) => ({ title: r.title || '', image: r.image, thumbnail: r.thumbnail }));
+    return out.slice(0, 14);
   } catch {
     return [];
   }
 }
 
-async function searchWikipediaPhotos(query: string): Promise<string[]> {
+async function fetchWikimediaCandidates(query: string): Promise<PhotoCandidate[]> {
   try {
-    const res = await fetch(
-      `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=8&prop=pageimages&pithumbsize=960&format=json`,
-      {
-        headers: { 'User-Agent': 'NexusAIManager/1.0 (https://nexus-1nns.onrender.com)' },
-        signal: AbortSignal.timeout(7000),
-      }
-    );
+    const url =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search` +
+      `&gsrsearch=${encodeURIComponent(query)}` +
+      `&gsrnamespace=6&gsrlimit=14&prop=imageinfo` +
+      `&iiprop=url|mime|size|extmetadata&iiurlwidth=960&format=json`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': WIKIMEDIA_USER_AGENT },
+      signal: AbortSignal.timeout(5500),
+    });
     if (!res.ok) return [];
-    const data = (await res.json()) as {
-      query?: { pages?: Record<string, { thumbnail?: { source?: string } }> };
+    const json = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            title?: string;
+            imageinfo?: Array<{
+              url?: string;
+              thumburl?: string;
+              mime?: string;
+              width?: number;
+              height?: number;
+              extmetadata?: {
+                ImageDescription?: { value?: string };
+                ObjectName?: { value?: string };
+                Categories?: { value?: string };
+              };
+            }>;
+          }
+        >;
+      };
     };
-    return Object.values(data.query?.pages ?? {})
-      .map((p) => p.thumbnail?.source)
-      .filter((u): u is string => Boolean(u && !/\.svg(\?|$)/i.test(u)));
+
+    const out: PhotoCandidate[] = [];
+    for (const page of Object.values(json.query?.pages ?? {})) {
+      const info = page.imageinfo?.[0];
+      if (!info) continue;
+      const mime = (info.mime || '').toLowerCase();
+      if (!/^image\/(jpeg|jpg|png|webp)$/i.test(mime)) continue;
+      if ((info.width ?? 0) < 480 || (info.height ?? 0) < 320) continue;
+      const ratio = (info.width ?? 1) / Math.max(1, info.height ?? 1);
+      if (ratio > 3.2 || ratio < 0.35) continue;
+
+      const urls = [info.thumburl, info.url].filter((u): u is string => Boolean(u));
+      if (urls.length === 0) continue;
+
+      const cleanTitle = (page.title || '')
+        .replace(/^File:/i, '')
+        .replace(/\.[a-z0-9]{2,5}$/i, '')
+        .replace(/_/g, ' ')
+        .trim();
+      const desc = stripHtmlTags(info.extmetadata?.ImageDescription?.value || info.extmetadata?.ObjectName?.value || '');
+      const cats = stripHtmlTags(info.extmetadata?.Categories?.value || '').replace(/\|/g, ', ');
+
+      out.push({
+        source: 'wikimedia',
+        title: cleanTitle,
+        description: [desc, cats].filter(Boolean).join(' | ').slice(0, 220),
+        imageUrls: urls,
+        headers: { 'User-Agent': WIKIMEDIA_USER_AGENT },
+        width: info.width,
+        height: info.height,
+      });
+    }
+    return out;
   } catch {
     return [];
   }
+}
+
+async function fetchFlickrCandidates(query: string): Promise<PhotoCandidate[]> {
+  try {
+    const words = query
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3)
+      .slice(0, 2);
+    if (words.length === 0) return [];
+
+    const url = `https://www.flickr.com/services/feeds/photos_public.gne?format=json&nojsoncallback=1&tagmode=all&tags=${encodeURIComponent(words.join(','))}`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': WIKIMEDIA_USER_AGENT },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      items?: Array<{
+        title?: string;
+        tags?: string;
+        media?: { m?: string };
+      }>;
+    };
+
+    const out: PhotoCandidate[] = [];
+    for (const item of data.items ?? []) {
+      const mUrl = item.media?.m;
+      if (!mUrl || !/^https?:\/\//i.test(mUrl)) continue;
+      const title = (item.title || '').trim();
+      const tags = (item.tags || '').trim();
+      if (!title && !tags) continue;
+      const cUrl = mUrl.replace(/_m\.(jpe?g|png)$/i, '_c.$1');
+      const zUrl = mUrl.replace(/_m\.(jpe?g|png)$/i, '_z.$1');
+      out.push({
+        source: 'flickr',
+        title: title || tags.split(/\s+/).slice(0, 5).join(' '),
+        description: `tags: ${tags}`.slice(0, 180),
+        imageUrls: Array.from(new Set([cUrl, zUrl, mUrl])),
+      });
+    }
+    return out.slice(0, 14);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWikipediaCandidates(query: string): Promise<PhotoCandidate[]> {
+  try {
+    const url =
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search` +
+      `&gsrsearch=${encodeURIComponent(query)}&gsrlimit=8` +
+      `&prop=pageimages|description|extracts&pithumbsize=960&exintro=1&explaintext=1&exsentences=2&format=json`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': WIKIMEDIA_USER_AGENT },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            title?: string;
+            description?: string;
+            extract?: string;
+            thumbnail?: { source?: string; width?: number; height?: number };
+          }
+        >;
+      };
+    };
+
+    const out: PhotoCandidate[] = [];
+    for (const p of Object.values(data.query?.pages ?? {})) {
+      const src = p.thumbnail?.source;
+      if (!src || /\.svg(\?|$)/i.test(src)) continue;
+      if ((p.thumbnail?.width ?? 0) < 420 || (p.thumbnail?.height ?? 0) < 280) continue;
+      const metaText = `${p.title || ''} ${p.description || ''} ${p.extract || ''}`;
+      if (PORTRAIT_BIO_RE.test(metaText)) continue;
+      out.push({
+        source: 'wikipedia',
+        title: (p.title || '').trim(),
+        description: [p.description, p.extract].filter(Boolean).join(' — ').slice(0, 220),
+        imageUrls: [src],
+        headers: { 'User-Agent': WIKIMEDIA_USER_AGENT },
+        width: p.thumbnail?.width,
+        height: p.thumbnail?.height,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchOpenverseCandidates(query: string): Promise<PhotoCandidate[]> {
+  try {
+    const apiUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&category=photograph&mature=false&page_size=12`;
+    const res = await fetch(apiUrl, {
+      headers: { 'User-Agent': WIKIMEDIA_USER_AGENT },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{
+        id?: string;
+        title?: string;
+        source?: string;
+        tags?: Array<{ name?: string }>;
+        url?: string;
+        thumbnail?: string;
+        mature?: boolean;
+        width?: number;
+        height?: number;
+      }>;
+    };
+
+    const out: PhotoCandidate[] = [];
+    for (const item of data.results ?? []) {
+      if (item.mature) continue;
+      if (item.width && item.width < 420) continue;
+      if (item.height && item.height < 280) continue;
+      const urls = [
+        item.thumbnail || (item.id ? `https://api.openverse.org/v1/images/${item.id}/thumb/` : null),
+        item.url && !/\.svg(\?|$)/i.test(item.url) ? item.url : null,
+      ].filter((u): u is string => Boolean(u));
+      if (urls.length === 0) continue;
+      const tags = (item.tags ?? []).map((t) => t.name).filter(Boolean).slice(0, 6).join(', ');
+      out.push({
+        source: 'openverse',
+        title: (item.title || '').trim() || query,
+        description: [item.source ? `collection: ${item.source}` : '', tags].filter(Boolean).join(' | ').slice(0, 200),
+        imageUrls: urls,
+        width: item.width,
+        height: item.height,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function preFilterAndDedupeCandidates(candidates: PhotoCandidate[], allowPeople: boolean): PhotoCandidate[] {
+  const seenUrl = new Set<string>();
+  const seenTitle = new Set<string>();
+  const filtered: PhotoCandidate[] = [];
+
+  for (const c of candidates) {
+    const primaryUrl = c.imageUrls[0];
+    if (!primaryUrl || seenUrl.has(primaryUrl)) continue;
+    if (c.imageUrls.some((u) => WATERMARK_DOMAIN_RE.test(u))) continue;
+
+    const combined = `${c.title} ${c.description}`;
+    if (WATERMARK_DOMAIN_RE.test(combined)) continue;
+    if (NON_TOPIC_PHOTO_RE.test(combined)) continue;
+    if (!allowPeople && PORTRAIT_BIO_RE.test(combined)) continue;
+    if (CAMERA_FILENAME_RE.test(c.title) && c.description.length < 18) continue;
+    if (!c.title || c.title.length < 3) continue;
+
+    const normTitle = c.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (normTitle && seenTitle.has(normTitle)) continue;
+
+    seenUrl.add(primaryUrl);
+    if (normTitle) seenTitle.add(normTitle);
+    filtered.push(c);
+  }
+  return filtered;
+}
+
+function scoreCandidatesByKeywords(
+  candidates: PhotoCandidate[],
+  topic: string,
+  queries: string[],
+  allowPeople: boolean
+): PhotoCandidate[] {
+  const tokens = Array.from(
+    new Set(
+      [...queries, topic]
+        .join(' ')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3)
+    )
+  );
+
+  const scored = candidates
+    .map((c) => {
+      const text = `${c.title} ${c.description}`.toLowerCase();
+      let score = 0;
+      for (const tok of tokens) {
+        if (c.title.toLowerCase().includes(tok)) score += 3;
+        else if (text.includes(tok)) score += 1.5;
+      }
+      if (!allowPeople && /\b(man|woman|guy|girl|boy|selfie|ceo|founder)\b/i.test(text)) {
+        score -= 5;
+      }
+      if (c.source === 'ddg' || c.source === 'openverse') score += 0.5;
+      if (recentPhotoUrls.includes(c.imageUrls[0])) score -= 2;
+      return { c, score };
+    })
+    .filter((x) => x.score >= 2)
+    .sort((a, b) => b.score - a.score);
+
+  return scored.map((x) => x.c);
+}
+
+async function curateCandidatesWithLlm(
+  candidates: PhotoCandidate[],
+  topic: string,
+  postContent: string,
+  queries: string[],
+  allowPeople: boolean
+): Promise<PhotoCandidate[]> {
+  if (candidates.length === 0) return [];
+  const pool = candidates.slice(0, 24);
+  const list = pool
+    .map((c, i) => `${i}: [${c.source}] ${c.title.slice(0, 90)}${c.description ? ` — ${c.description.slice(0, 95)}` : ''}`)
+    .join('\n');
+
+  const raw = await callPhotoHelperLlm(
+    [
+      {
+        role: 'system',
+        content:
+          'You are a strict Telegram magazine photo editor. Given a topic, excerpt, and candidate photos, return ONLY indices (up to 5) that clearly and cleanly depict the requested topic as an attractive editorial photograph (relevance >= 7/10). ' +
+          (allowPeople
+            ? 'Reject unrelated stock spam, maps, charts, diagrams, text posters, or low-quality screenshots.'
+            : 'STRICTLY REJECT random human headshots, portraits, selfies, politicians, celebrities, maps, charts, diagrams, logos, text graphics, historical archival incidents, or loosely unrelated spam.') +
+          ' Order from BEST match to good match. If NONE clearly depict the topic, return {"best":[]}. Return ONLY JSON: {"best":[...]}.',
+      },
+      {
+        role: 'user',
+        content: `Topic: ${topic}\nVisual queries: ${queries.join(', ')}\nPost excerpt: ${postContent.slice(0, 220)}\nCandidates:\n${list}`,
+      },
+    ],
+    true
+  );
+
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim()) as {
+        best?: number[];
+      };
+      if (Array.isArray(parsed.best)) {
+        const picked = parsed.best
+          .filter((i) => Number.isInteger(i) && i >= 0 && i < pool.length)
+          .map((i) => pool[i]);
+        if (picked.length === 0) return [];
+
+        const topSlice = picked.slice(0, Math.min(3, picked.length)).sort((a, b) => {
+          const aRecent = recentPhotoUrls.includes(a.imageUrls[0]) ? 1 : 0;
+          const bRecent = recentPhotoUrls.includes(b.imageUrls[0]) ? 1 : 0;
+          if (aRecent !== bRecent) return aRecent - bRecent;
+          return Math.random() - 0.5;
+        });
+        return [...topSlice, ...picked.slice(topSlice.length)];
+      }
+    } catch {
+      // Fall through to keyword scorer if LLM returned malformed JSON
+    }
+  }
+
+  return scoreCandidatesByKeywords(pool, topic, queries, allowPeople);
+}
+
+async function tryDownloadCuratedCandidate(
+  curated: PhotoCandidate[],
+  promptLabel: string
+): Promise<{ imageDataUrl: string; promptUsed: string; provider: 'free_openverse' } | null> {
+  for (const cand of curated.slice(0, 6)) {
+    for (const u of cand.imageUrls) {
+      const dataUrl = await fetchValidImageDataUrl(u, 6500, cand.headers);
+      if (dataUrl) {
+        rememberPickedUrl(cand.imageUrls[0]);
+        return {
+          imageDataUrl: dataUrl,
+          promptUsed: `${promptLabel} (${cand.source}: ${cand.title.slice(0, 48)})`,
+          provider: 'free_openverse',
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function sanitizeSearchQuery(q: string, allowPeople: boolean): string {
+  let out = q.replace(/["'`]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!allowPeople) {
+    out = out.replace(PERSON_QUERY_WORDS_RE, ' ').replace(/\s+/g, ' ').trim();
+  }
+  return out;
+}
+
+async function extractVisualSearchQueries(
+  topic: string,
+  postContent: string,
+  preset: string,
+  allowPeople: boolean
+): Promise<string[]> {
+  let mapped: [string, string, string] | null = null;
+  const combinedText = `${topic} ${postContent.slice(0, 180)}`;
+  for (const [re, fallbackSet] of UZ_RU_VISUAL_TOPIC_MAP) {
+    if (re.test(combinedText)) {
+      mapped = fallbackSet;
+      break;
+    }
+  }
+
+  const raw = await callPhotoHelperLlm(
+    [
+      {
+        role: 'system',
+        content:
+          'Convert any Uzbek/Russian/English Telegram post topic into 3 clean English visual photography search queries (2-3 concrete words each, objects/scenes/environments ONLY). ' +
+          (allowPeople
+            ? 'Include clear visual scene terms matching the topic.'
+            : 'NEVER include person/job nouns like developer, programmer, chef, baker, businessman, doctor, teacher, man, woman, person, portrait, or ceo — describe only tangible objects, food, tools, nature, or places!') +
+          ' Examples: "Dasturlash haqida" -> {"primary":"laptop source code","secondary":"computer keyboard coding","broad":"coding laptop"}; "pishiriq" -> {"primary":"fresh bakery pastries","secondary":"chocolate baked cake","broad":"bakery pastry"}; "Biznes" -> {"primary":"modern office desk","secondary":"glass skyscraper business","broad":"business office"}. Return ONLY JSON: {"primary":"...","secondary":"...","broad":"..."}.',
+      },
+      {
+        role: 'user',
+        content: `Topic: ${topic}\nStyle: ${preset}\nPost excerpt: ${postContent.slice(0, 260)}`,
+      },
+    ],
+    true
+  );
+
+  const collected: string[] = [];
+  if (raw) {
+    try {
+      const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
+      const parsed = JSON.parse(cleaned) as { primary?: string; secondary?: string; broad?: string };
+      for (const candidateQ of [parsed.primary, parsed.secondary, parsed.broad]) {
+        if (!candidateQ?.trim()) continue;
+        const cleanQ = sanitizeSearchQuery(candidateQ, allowPeople);
+        if (cleanQ && cleanQ.split(/\s+/).length >= 1) collected.push(cleanQ);
+      }
+    } catch {
+      // Fall back to deterministic map below
+    }
+  }
+
+  if (mapped) {
+    for (const q of mapped) collected.push(q);
+  }
+  const asciiTopic = sanitizeSearchQuery(topic, allowPeople);
+  if (asciiTopic && /[a-z0-9]/i.test(asciiTopic)) {
+    collected.push(asciiTopic);
+  }
+
+  return Array.from(new Set(collected.map((q) => q.trim()).filter((q) => q.length >= 2))).slice(0, 4);
 }
 
 async function findFreeTopicPhoto(
@@ -203,92 +689,56 @@ async function findFreeTopicPhoto(
   postContent = '',
   preset = 'professional'
 ): Promise<{ imageDataUrl: string; promptUsed: string; provider: 'free_openverse' }> {
-  let primaryQuery = topic.trim();
-  let secondaryQuery = topic.trim();
+  const allowPeople = TOPIC_ALLOWS_PEOPLE_RE.test(topic);
+  const queries = await extractVisualSearchQueries(topic, postContent, preset, allowPeople);
+  const q1 = queries[0] || topic.trim();
+  const q2 = queries[1] || q1;
+  const q3 = queries[2] || q2;
 
-  try {
-    const raw = await callGroqChat(
-      [
-        {
-          role: 'system',
-          content:
-            'Convert any Uzbek/Russian/English post topic into two crisp 2-4 word English visual photography search queries (concrete subjects, NO abstract words). Return ONLY JSON: {"primary":"...","secondary":"..."}. Examples: "pishiriq" -> {"primary":"fresh bakery pastries","secondary":"homemade baked cake"}; "motivatsiya" -> {"primary":"sunrise mountain climber","secondary":"focused workspace notebook"}; "dasturlash" -> {"primary":"software developer laptop code","secondary":"modern tech workspace"}.',
-        },
-        {
-          role: 'user',
-          content: `Topic: ${topic}\nStyle: ${preset}\nPost excerpt: ${postContent.slice(0, 260)}`,
-        },
-      ],
-      true
-    );
-    const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
-    const parsed = JSON.parse(cleaned) as { primary?: string; secondary?: string };
-    if (parsed.primary?.trim()) primaryQuery = parsed.primary.trim();
-    if (parsed.secondary?.trim()) secondaryQuery = parsed.secondary.trim();
-  } catch {
-    // Keep original topic if Groq keyword extraction fails
+  // Round 1: Parallel fast cloud-safe sources (DuckDuckGo + Wikimedia Commons + Flickr + non-bio Wikipedia)
+  const round1Settled = await Promise.allSettled([
+    fetchDuckDuckGoCandidates(q1),
+    fetchWikimediaCandidates(q1),
+    q2 !== q1 ? fetchWikimediaCandidates(q2) : Promise.resolve([]),
+    fetchFlickrCandidates(q1),
+    fetchWikipediaCandidates(q1),
+  ]);
+  const round1Raw = round1Settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  const round1Filtered = preFilterAndDedupeCandidates(round1Raw, allowPeople);
+  const round1Curated = await curateCandidatesWithLlm(round1Filtered, topic, postContent, queries, allowPeople);
+  const round1Pick = await tryDownloadCuratedCandidate(round1Curated, q1);
+  if (round1Pick) return round1Pick;
+
+  // Round 2: Openverse high-res curated photography + broader query across Wikimedia/Flickr/DDG
+  const round2Settled = await Promise.allSettled([
+    fetchOpenverseCandidates(q1),
+    q3 !== q1 ? fetchOpenverseCandidates(q3) : Promise.resolve([]),
+    fetchWikimediaCandidates(q3),
+    fetchFlickrCandidates(q2),
+    q2 !== q1 ? fetchDuckDuckGoCandidates(q2) : Promise.resolve([]),
+  ]);
+  const round2Raw = round2Settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  const round2Filtered = preFilterAndDedupeCandidates(round2Raw, allowPeople);
+  const round2Curated = await curateCandidatesWithLlm(round2Filtered, topic, postContent, queries, allowPeople);
+  const round2Pick = await tryDownloadCuratedCandidate(round2Curated, q3);
+  if (round2Pick) return round2Pick;
+
+  // Round 3: Core single-noun photography fallback (never unverified portraits)
+  const coreWord = q3.split(/\s+/).find((w) => w.length >= 4) || q1.split(/\s+/)[0] || '';
+  if (coreWord) {
+    const round3Settled = await Promise.allSettled([
+      fetchWikimediaCandidates(`${coreWord} photography`),
+      fetchOpenverseCandidates(coreWord),
+      fetchFlickrCandidates(coreWord),
+    ]);
+    const round3Raw = round3Settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+    const round3Filtered = preFilterAndDedupeCandidates(round3Raw, allowPeople);
+    const round3Curated = await curateCandidatesWithLlm(round3Filtered, topic, postContent, queries, allowPeople);
+    const round3Pick = await tryDownloadCuratedCandidate(round3Curated, coreWord);
+    if (round3Pick) return round3Pick;
   }
 
-  const queries = Array.from(
-    new Set([primaryQuery, secondaryQuery, topic.trim()].map((q) => q.trim()).filter(Boolean))
-  );
-
-  // 1. DuckDuckGo image search + fast Bing CDN thumbnails (broadest topic coverage)
-  for (const q of queries.slice(0, 2)) {
-    const ddgHits = await searchDuckDuckGoPhotos(q, topic);
-    for (const hit of ddgHits.slice(0, 6)) {
-      for (const u of [hit.image, hit.thumbnail].filter((x): x is string => Boolean(x))) {
-        const dataUrl = await fetchValidImageDataUrl(u, 6000);
-        if (dataUrl) {
-          return { imageDataUrl: dataUrl, promptUsed: q, provider: 'free_openverse' };
-        }
-      }
-    }
-  }
-
-  // 2. Wikipedia PageImages (reliable Wikimedia CDN)
-  for (const q of queries) {
-    const wikiUrls = await searchWikipediaPhotos(q);
-    for (const u of wikiUrls.slice(0, 5)) {
-      const dataUrl = await fetchValidImageDataUrl(u, 6000, {
-        'User-Agent': 'NexusAIManager/1.0 (https://nexus-1nns.onrender.com)',
-      });
-      if (dataUrl) {
-        return { imageDataUrl: dataUrl, promptUsed: q, provider: 'free_openverse' };
-      }
-    }
-  }
-
-  // 3. Openverse fallback (without extension filter so index stays fast)
-  for (const q of queries.slice(0, 2)) {
-    try {
-      const apiUrl = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(q)}&category=photograph&mature=false&page_size=12`;
-      const searchRes = await fetch(apiUrl, {
-        headers: { 'User-Agent': 'NexusAIManager/1.0 (https://nexus-1nns.onrender.com)' },
-        signal: AbortSignal.timeout(7000),
-      });
-      if (!searchRes.ok) continue;
-      const data = (await searchRes.json()) as {
-        results?: Array<{ id?: string; url?: string; thumbnail?: string; mature?: boolean }>;
-      };
-      for (const picked of (data.results ?? []).filter((i) => !i.mature).slice(0, 5)) {
-        const urlsToTry = [
-          picked.thumbnail || (picked.id ? `https://api.openverse.org/v1/images/${picked.id}/thumb/` : null),
-          picked.url && !/\.svg(\?|$)/i.test(picked.url) ? picked.url : null,
-        ].filter((u): u is string => Boolean(u));
-        for (const u of urlsToTry) {
-          const dataUrl = await fetchValidImageDataUrl(u, 6000);
-          if (dataUrl) {
-            return { imageDataUrl: dataUrl, promptUsed: q, provider: 'free_openverse' };
-          }
-        }
-      }
-    } catch {
-      // Try next query
-    }
-  }
-
-  throw new Error('Mavzuga mos rasm topib bo‘lmadi. Boshqa mavzu bilan urinib ko‘ring.');
+  throw new Error('Mavzuga mos toza rasm topilmadi. Iltimos, mavzuni aniqroq yozib qayta urinib ko‘ring.');
 }
 
 async function generateTopicImage(
