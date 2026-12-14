@@ -1,0 +1,1505 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Bot,
+  CalendarClock,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  Image as ImageIcon,
+  ImageOff,
+  Lock,
+  Mic,
+  Pencil,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  XCircle,
+} from 'lucide-react';
+import { I18N, type AppLang, type Translations } from '../i18n';
+
+interface ConnectedChannel {
+  chatId: number;
+  title: string;
+  username: string | null;
+  canPostMessages: boolean;
+  connected: boolean;
+  connectedAt?: string;
+}
+
+interface DraftPost {
+  id: number;
+  channelTitle: string;
+  preset: string;
+  topic?: string;
+  content: string;
+  status: 'pending_approval' | 'published' | 'scheduled' | 'cancelled';
+  approvedBy?: string;
+  scheduledFor?: string;
+  messageId?: number;
+  telegramLink?: string | null;
+  imageDataUrl?: string | null;
+  includeImage?: boolean;
+  imageLoading?: boolean;
+  imageError?: string | null;
+}
+
+interface AuditEntry {
+  id: number;
+  time: string;
+  actor: string;
+  action: string;
+  status: 'success' | 'denied';
+}
+
+interface ChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+type ActorRole = 'owner1' | 'owner2' | 'stranger';
+
+interface DetectedOwnerProfile {
+  id: number;
+  role: ActorRole;
+  authorized: boolean;
+  fullName: string | null;
+  username: string | null;
+  bio: string | null;
+  avatarUrl?: string | null;
+  profileSource: string;
+}
+
+const ProfileAvatar: React.FC<{
+  profile: DetectedOwnerProfile | null;
+  fallbackLabel: string;
+  size?: 'sm' | 'md';
+}> = ({ profile, fallbackLabel, size = 'sm' }) => {
+  const [imgFailed, setImgFailed] = useState<boolean>(false);
+  const dimClass = size === 'md' ? 'w-7 h-7 text-xs' : 'w-5 h-5 text-[10px]';
+  const initial = (profile?.fullName || profile?.username || fallbackLabel).trim().slice(0, 1).toUpperCase();
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [profile?.avatarUrl, profile?.id]);
+
+  if (profile?.avatarUrl && !imgFailed) {
+    return (
+      <img
+        src={profile.avatarUrl}
+        alt={profile.fullName || 'Profile'}
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className={`${dimClass} rounded-full object-cover shrink-0 bg-slate-200 dark:bg-slate-700`}
+      />
+    );
+  }
+
+  return (
+    <span
+      aria-hidden="true"
+      className={`${dimClass} rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold inline-flex items-center justify-center shrink-0`}
+    >
+      {initial}
+    </span>
+  );
+};
+
+interface TelegramWindow extends Window {
+  Telegram?: {
+    WebApp?: {
+      initDataUnsafe?: {
+        user?: {
+          id?: number;
+          first_name?: string;
+          last_name?: string;
+          username?: string;
+        };
+      };
+    };
+  };
+}
+
+interface InteractiveConsoleProps {
+  lang: AppLang;
+  onLangChange: (lang: AppLang) => void;
+  t: Translations['console'];
+}
+
+export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, onLangChange, t }) => {
+  const [actor, setActor] = useState<ActorRole>('owner1');
+  const [stopAll, setStopAll] = useState<boolean>(false);
+  const [ownerIdInput, setOwnerIdInput] = useState<string>('');
+  const [identifying, setIdentifying] = useState<boolean>(false);
+  const [identifyError, setIdentifyError] = useState<string | null>(null);
+  const [activeProfile, setActiveProfile] = useState<DetectedOwnerProfile | null>(null);
+  const [configuredOwners, setConfiguredOwners] = useState<{
+    owner1: DetectedOwnerProfile | null;
+    owner2: DetectedOwnerProfile | null;
+  }>({ owner1: null, owner2: null });
+  const [groqReady, setGroqReady] = useState<boolean | null>(null);
+
+  // Content generator & approval queue
+  const [preset, setPreset] = useState<string>('professional');
+  const [topicInput, setTopicInput] = useState<string>(
+    '2026-yilda Telegram kanallarini AI yordamida avtomatlashtirishning 3 ta amaliy foydasi'
+  );
+  const [withImage, setWithImage] = useState<boolean>(true);
+  const [generating, setGenerating] = useState<boolean>(false);
+  const [genError, setGenError] = useState<string | null>(null);
+  const [channels, setChannels] = useState<ConnectedChannel[]>([]);
+  const [selectedChannelId, setSelectedChannelId] = useState<string>('');
+  const [channelInput, setChannelInput] = useState<string>('');
+  const [connectingChannel, setConnectingChannel] = useState<boolean>(false);
+  const [channelError, setChannelError] = useState<string | null>(null);
+  const [publishingPostId, setPublishingPostId] = useState<number | null>(null);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<DraftPost[]>([
+    {
+      id: 104,
+      channelTitle: t.defaultDraftChannel,
+      preset: 'professional',
+      topic: 'Telegram kanalingiz uchun yangi mavzu',
+      content: t.defaultDraftContent,
+      status: 'pending_approval',
+      includeImage: false,
+    },
+  ]);
+  const [editingPostId, setEditingPostId] = useState<number | null>(null);
+  const [editText, setEditText] = useState<string>('');
+  const [previewPost, setPreviewPost] = useState<DraftPost | null>(null);
+  const [scheduleInput, setScheduleInput] = useState<string>('2026-12-13 18:00');
+  const [schedulingPostId, setSchedulingPostId] = useState<number | null>(null);
+  const [sendingDailyReport, setSendingDailyReport] = useState<boolean>(false);
+  const [dailyReportStatus, setDailyReportStatus] = useState<string | null>(null);
+
+  // Audit log
+  const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([
+    {
+      id: 1,
+      time: '07:00',
+      actor: 'SYSTEM',
+      action: t.initialAuditAction,
+      status: 'success',
+    },
+  ]);
+
+  // AI Assistant & 07:00 Morning Greeting
+  const [chatInput, setChatInput] = useState<string>('');
+  const [chatLoading, setChatLoading] = useState<boolean>(false);
+  const [chatHistory, setChatHistory] = useState<ChatTurn[]>([
+    {
+      role: 'assistant',
+      content: t.initialAssistantGreeting,
+    },
+  ]);
+
+  // Voice intent simulator
+  const [voicePhrase, setVoicePhrase] = useState<string>(t.initialVoicePhrase);
+  const [voiceResult, setVoiceResult] = useState<{
+    intent?: string;
+    requiresConfirmation?: boolean;
+    summary?: string;
+    topic?: string;
+    scheduledTime?: string;
+  } | null>(null);
+  const [voiceLoading, setVoiceLoading] = useState<boolean>(false);
+
+  // Sync unmodified default UI items when language changes globally
+  useEffect(() => {
+    const allDefaultGreetings = Object.values(I18N).map((item) => item.console.initialAssistantGreeting);
+    setChatHistory((prev) =>
+      prev.length === 1 && allDefaultGreetings.includes(prev[0].content)
+        ? [{ role: 'assistant', content: t.initialAssistantGreeting }]
+        : prev
+    );
+
+    const allDefaultVoice = Object.values(I18N).map((item) => item.console.initialVoicePhrase);
+    setVoicePhrase((prev) => (allDefaultVoice.includes(prev) ? t.initialVoicePhrase : prev));
+
+    const allDefaultDraftContents = Object.values(I18N).map((item) => item.console.defaultDraftContent);
+    const allDefaultChannels = Object.values(I18N).map((item) => item.console.defaultDraftChannel);
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.id === 104 && allDefaultDraftContents.includes(d.content)
+          ? {
+              ...d,
+              channelTitle: allDefaultChannels.includes(d.channelTitle) ? t.defaultDraftChannel : d.channelTitle,
+              content: t.defaultDraftContent,
+            }
+          : d
+      )
+    );
+
+    const allDefaultAudits = Object.values(I18N).map((item) => item.console.initialAuditAction);
+    setAuditLogs((prev) =>
+      prev.map((entry) =>
+        entry.id === 1 && allDefaultAudits.includes(entry.action)
+          ? { ...entry, action: t.initialAuditAction }
+          : entry
+      )
+    );
+  }, [lang, t]);
+
+  const currentSlotProfile =
+    activeProfile && activeProfile.role === actor
+      ? activeProfile
+      : actor === 'owner1'
+        ? configuredOwners.owner1
+        : actor === 'owner2'
+          ? configuredOwners.owner2
+          : null;
+
+  const actorLabel =
+    actor === 'stranger'
+      ? `${t.strangerShort}${activeProfile && !activeProfile.authorized ? ` (${activeProfile.id})` : ''}`
+      : currentSlotProfile
+        ? `${actor === 'owner1' ? 'OWNER #1' : 'OWNER #2'} · ${
+            currentSlotProfile.fullName || 'OK'
+          }${currentSlotProfile.username ? ` (@${currentSlotProfile.username})` : ''} · ID ${currentSlotProfile.id}`
+        : actor === 'owner1'
+          ? 'OWNER #1'
+          : 'OWNER #2';
+
+  const selectedChannel = channels.find((c) => String(c.chatId) === selectedChannelId) ?? null;
+
+  const pushAudit = (action: string, status: 'success' | 'denied' = 'success') => {
+    const now = new Date().toTimeString().slice(0, 5);
+    setAuditLogs((prev) => [{ id: Date.now(), time: now, actor: actorLabel, action, status }, ...prev.slice(0, 7)]);
+  };
+
+  const parseApiJson = async <T,>(res: Response): Promise<T & { error?: string }> => {
+    const rawText = await res.text();
+    try {
+      return (rawText ? JSON.parse(rawText) : {}) as T & { error?: string };
+    } catch {
+      throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 120)}`);
+    }
+  };
+
+  const identifyOwnerById = async (rawIdValue: string, autoDetected = false) => {
+    const numericId = Number(rawIdValue.trim());
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      setIdentifyError(t.telegramIdPlaceholder);
+      return;
+    }
+    setIdentifying(true);
+    setIdentifyError(null);
+    try {
+      const res = await fetch('/api/studio/identify-owner', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ telegramId: numericId }),
+      });
+      const data = await parseApiJson<DetectedOwnerProfile>(res);
+      if (!res.ok) throw new Error(data.error || 'Error');
+      setActiveProfile(data);
+      setActor(data.role);
+      if (data.role === 'owner1' || data.role === 'owner2') {
+        setConfiguredOwners((prev) => ({
+          ...prev,
+          [data.role]: data,
+        }));
+      }
+      const displayName =
+        [data.fullName, data.username ? `@${data.username}` : null].filter(Boolean).join(' ') ||
+        `ID ${data.id}`;
+      pushAudit(
+        data.authorized
+          ? `${autoDetected ? 'Telegram WebApp' : 'ID'}: ${displayName}`
+          : `ID ${data.id} — ${t.auditDenied}`,
+        data.authorized ? 'success' : 'denied'
+      );
+    } catch (err) {
+      setIdentifyError(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setIdentifying(false);
+    }
+  };
+
+  const refreshChannels = async () => {
+    try {
+      const res = await fetch('/api/studio/channels');
+      const data = await parseApiJson<{ channels?: ConnectedChannel[] }>(res);
+      if (res.ok && Array.isArray(data.channels)) {
+        setChannels(data.channels);
+        if (data.channels.length > 0) {
+          setSelectedChannelId((prev) =>
+            prev && data.channels!.some((c) => String(c.chatId) === prev)
+              ? prev
+              : String(data.channels![0].chatId)
+          );
+        }
+      }
+    } catch {
+      // Ignore transient initial fetch issues
+    }
+  };
+
+  const handleConnectChannel = async () => {
+    if (!guardOwner()) return;
+    const identifier = channelInput.trim();
+    if (!identifier) {
+      setChannelError(t.channelPlaceholder);
+      return;
+    }
+    setConnectingChannel(true);
+    setChannelError(null);
+    setPublishError(null);
+    try {
+      const res = await fetch('/api/studio/channels/connect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier }),
+      });
+      const data = await parseApiJson<{ channel?: ConnectedChannel }>(res);
+      if (!res.ok || !data.channel) {
+        throw new Error(data.error || 'Error');
+      }
+      const connected = data.channel;
+      setChannels((prev) => {
+        const filtered = prev.filter((c) => c.chatId !== connected.chatId);
+        return [connected, ...filtered];
+      });
+      setSelectedChannelId(String(connected.chatId));
+      setChannelInput('');
+      pushAudit(`${t.connectedBadgePrefix} ${connected.title} (${connected.chatId})`);
+    } catch (err) {
+      setChannelError(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setConnectingChannel(false);
+    }
+  };
+
+  useEffect(() => {
+    fetch('/api/studio/provider')
+      .then((res) => res.json())
+      .then((data) => setGroqReady(data.activeProvider === 'groq'))
+      .catch(() => {});
+
+    fetch('/api/studio/owners')
+      .then((res) => res.json())
+      .then((data) => {
+        setConfiguredOwners({
+          owner1: data.owner1 ?? null,
+          owner2: data.owner2 ?? null,
+        });
+        if (data.owner1) {
+          setOwnerIdInput(String(data.owner1.id));
+        }
+      })
+      .catch(() => {});
+
+    void refreshChannels();
+
+    const tgUser = (window as TelegramWindow).Telegram?.WebApp?.initDataUnsafe?.user;
+    if (tgUser?.id) {
+      setOwnerIdInput(String(tgUser.id));
+      void identifyOwnerById(String(tgUser.id), true);
+    }
+  }, []);
+
+  const guardOwner = (): boolean => {
+    if (actor === 'stranger') {
+      pushAudit(t.strangerShort, 'denied');
+      return false;
+    }
+    return true;
+  };
+
+  const generateImageForDraft = async (postId: number, topic: string, content: string, postPreset: string) => {
+    setDrafts((prev) =>
+      prev.map((d) => (d.id === postId ? { ...d, imageLoading: true, imageError: null } : d))
+    );
+    try {
+      const res = await fetch('/api/studio/generate-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic, content, preset: postPreset }),
+      });
+      const data = await parseApiJson<{ imageDataUrl?: string }>(res);
+      if (!res.ok || !data.imageDataUrl) {
+        throw new Error(data.error || 'Image generation failed');
+      }
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id === postId
+            ? {
+                ...d,
+                imageDataUrl: data.imageDataUrl,
+                includeImage: true,
+                imageLoading: false,
+                imageError: null,
+              }
+            : d
+        )
+      );
+      pushAudit(`Post #${postId} · AI image`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Image generation failed';
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id === postId
+            ? {
+                ...d,
+                imageLoading: false,
+                imageError: msg,
+              }
+            : d
+        )
+      );
+    }
+  };
+
+  const handleGeneratePost = async () => {
+    if (!guardOwner()) return;
+    setGenerating(true);
+    setGenError(null);
+    setPublishError(null);
+    const channelTarget = selectedChannel;
+    try {
+      const res = await fetch('/api/studio/generate-post', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          preset,
+          topic: topicInput,
+          ...(channelTarget ? { channelTitle: channelTarget.title } : {}),
+        }),
+      });
+      const data = await parseApiJson<{ content: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'AI error');
+      const newPostId = Math.floor(105 + Math.random() * 800);
+      const newPost: DraftPost = {
+        id: newPostId,
+        channelTitle: channelTarget ? channelTarget.title : t.defaultDraftChannel,
+        preset,
+        topic: topicInput,
+        content: data.content,
+        status: 'pending_approval',
+        includeImage: withImage,
+        imageLoading: withImage,
+      };
+      setDrafts((prev) => [newPost, ...prev]);
+      pushAudit(`Post #${newPost.id} (${t.statusPending})`);
+
+      if (withImage) {
+        void generateImageForDraft(newPostId, topicInput, data.content, preset);
+      }
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleApprovePost = async (postId: number) => {
+    if (!guardOwner()) return;
+    if (stopAll) {
+      pushAudit(`Post #${postId} (STOP ALL)`, 'denied');
+      return;
+    }
+    const draft = drafts.find((d) => d.id === postId);
+    if (!draft || draft.status !== 'pending_approval') return;
+    if (!selectedChannelId) {
+      setPublishError(t.needChannelToPublish);
+      return;
+    }
+
+    setPublishingPostId(postId);
+    setPublishError(null);
+    const imageToSend = draft.includeImage !== false ? draft.imageDataUrl : undefined;
+    try {
+      const res = await fetch('/api/studio/publish-post', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          postId,
+          channelId: Number(selectedChannelId),
+          content: draft.content,
+          approvedByRole: actor,
+          ...(imageToSend ? { imageDataUrl: imageToSend } : {}),
+        }),
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        messageId?: number;
+        link?: string | null;
+        channelTitle?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Error');
+      }
+
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id === postId
+            ? {
+                ...d,
+                status: 'published',
+                channelTitle: data.channelTitle || d.channelTitle,
+                approvedBy: actorLabel,
+                messageId: data.messageId,
+                telegramLink: data.link ?? null,
+              }
+            : d
+        )
+      );
+      pushAudit(`Post #${postId} → ${data.channelTitle || selectedChannelId}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error';
+      setPublishError(message);
+      pushAudit(`Post #${postId}: ${message}`, 'denied');
+    } finally {
+      setPublishingPostId(null);
+    }
+  };
+
+  const handleDualRaceTest = (postId: number) => {
+    if (!guardOwner()) return;
+    if (stopAll) return;
+    setDrafts((prev) =>
+      prev.map((d) => {
+        if (d.id !== postId || d.status !== 'pending_approval') return d;
+        return { ...d, status: 'published', approvedBy: 'OWNER #1 (Lock)' };
+      })
+    );
+    pushAudit(`Post #${postId}: OWNER #1 (atomic lock)`);
+    pushAudit(`Post #${postId}: OWNER #2 (${t.auditDenied})`, 'denied');
+  };
+
+  const handleCancelPost = (postId: number) => {
+    if (!guardOwner()) return;
+    setDrafts((prev) => prev.map((d) => (d.id === postId ? { ...d, status: 'cancelled' } : d)));
+    pushAudit(`Post #${postId}: ${t.statusCancelled}`);
+  };
+
+  const handleSaveEdit = (postId: number) => {
+    if (!guardOwner()) return;
+    setDrafts((prev) => prev.map((d) => (d.id === postId ? { ...d, content: editText } : d)));
+    setEditingPostId(null);
+    pushAudit(`Post #${postId}: ${t.editBtn}`);
+  };
+
+  const handleConfirmSchedule = async (postId: number) => {
+    if (!guardOwner()) return;
+    if (stopAll) {
+      pushAudit(`Post #${postId} (STOP ALL)`, 'denied');
+      return;
+    }
+    const draft = drafts.find((d) => d.id === postId);
+    if (!draft) return;
+    if (!selectedChannelId) {
+      setPublishError(t.needChannelToSchedule);
+      return;
+    }
+
+    setPublishingPostId(postId);
+    setPublishError(null);
+    const imageToSend = draft.includeImage !== false ? draft.imageDataUrl : undefined;
+    try {
+      const res = await fetch('/api/studio/publish-post', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          postId,
+          channelId: Number(selectedChannelId),
+          content: draft.content,
+          approvedByRole: actor,
+          scheduledAt: scheduleInput,
+          ...(imageToSend ? { imageDataUrl: imageToSend } : {}),
+        }),
+      });
+      const data = await parseApiJson<{ scheduledFor?: string; channelTitle?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Error');
+      }
+
+      const finalTime = data.scheduledFor || scheduleInput;
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id === postId
+            ? {
+                ...d,
+                status: 'scheduled',
+                scheduledFor: finalTime,
+                channelTitle: data.channelTitle || d.channelTitle,
+                approvedBy: actorLabel,
+              }
+            : d
+        )
+      );
+      setSchedulingPostId(null);
+      pushAudit(`Post #${postId} → ${finalTime} (${data.channelTitle || selectedChannelId})`);
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setPublishingPostId(null);
+    }
+  };
+
+  const sendAssistantMessage = async (textOverride?: string) => {
+    if (!guardOwner()) return;
+    const msg = (textOverride ?? chatInput).trim();
+    if (!msg) return;
+    const nextHistory: ChatTurn[] = [...chatHistory, { role: 'user', content: msg }];
+    setChatHistory(nextHistory);
+    if (!textOverride) setChatInput('');
+    setChatLoading(true);
+    try {
+      const res = await fetch('/api/studio/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: msg, language: lang, history: nextHistory }),
+      });
+      const data = await parseApiJson<{ reply: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'AI error');
+      setChatHistory((prev) => [...prev, { role: 'assistant', content: data.reply }]);
+      pushAudit(`AI (${lang.toUpperCase()})`);
+    } catch (err) {
+      setChatHistory((prev) => [
+        ...prev,
+        { role: 'assistant', content: `${err instanceof Error ? err.message : 'Error'}` },
+      ]);
+    } finally {
+      setChatLoading(false);
+    }
+  };
+
+  const handleAnalyzeVoice = async () => {
+    if (!guardOwner()) return;
+    setVoiceLoading(true);
+    try {
+      const res = await fetch('/api/studio/voice-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transcript: voicePhrase }),
+      });
+      const data = await parseApiJson<{
+        intent?: string;
+        requiresConfirmation?: boolean;
+        summary?: string;
+        topic?: string;
+        scheduledTime?: string;
+      }>(res);
+      if (!res.ok) throw new Error(data.error || 'Error');
+      setVoiceResult(data);
+      pushAudit(`${t.voiceIntent}: ${data.intent ?? 'chat'}`);
+    } catch (err) {
+      setVoiceResult({ summary: err instanceof Error ? err.message : 'Error' });
+    } finally {
+      setVoiceLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 sm:space-y-6">
+      {/* Owner Access Role Switcher, Auto Profile Lookup & STOP ALL Bar */}
+      <div className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 min-w-0">
+            <span className="text-xs font-medium text-slate-500 shrink-0">{t.activeProfile}</span>
+            <div className="grid grid-cols-3 sm:inline-flex p-1 bg-slate-100 dark:bg-slate-800 rounded-md gap-1 w-full sm:w-auto">
+              {(['owner1', 'owner2', 'stranger'] as const).map((key) => {
+                const slotProfile =
+                  key === 'owner1'
+                    ? configuredOwners.owner1
+                    : key === 'owner2'
+                      ? configuredOwners.owner2
+                      : activeProfile && !activeProfile.authorized
+                        ? activeProfile
+                        : null;
+                const slotText =
+                  key === 'stranger'
+                    ? slotProfile?.fullName || t.strangerShort
+                    : slotProfile
+                      ? slotProfile.fullName ||
+                        (slotProfile.username ? `@${slotProfile.username}` : `ID ${slotProfile.id}`)
+                      : key === 'owner1'
+                        ? t.profileSlot1
+                        : t.profileSlot2;
+
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setActor(key);
+                      if (key === 'owner1' && configuredOwners.owner1) {
+                        setActiveProfile(configuredOwners.owner1);
+                        setOwnerIdInput(String(configuredOwners.owner1.id));
+                      } else if (key === 'owner2' && configuredOwners.owner2) {
+                        setActiveProfile(configuredOwners.owner2);
+                        setOwnerIdInput(String(configuredOwners.owner2.id));
+                      }
+                    }}
+                    className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors min-w-0 ${
+                      actor === key
+                        ? key === 'stranger'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                    }`}
+                  >
+                    {key !== 'stranger' && slotProfile && (
+                      <ProfileAvatar
+                        profile={slotProfile}
+                        fallbackLabel={key === 'owner1' ? '1' : '2'}
+                        size="sm"
+                      />
+                    )}
+                    <span className="truncate">{slotText}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!guardOwner()) return;
+              const next = !stopAll;
+              setStopAll(next);
+              void fetch('/api/studio/stop-all', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stopAll: next }),
+              }).catch(() => {});
+              pushAudit(next ? t.stopAllEnable : t.stopAllDisable);
+            }}
+            className={`inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 w-full sm:w-auto ${
+              stopAll
+                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                : 'bg-rose-600 hover:bg-rose-700 text-white'
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>{stopAll ? t.stopAllDisable : t.stopAllEnable}</span>
+          </button>
+        </div>
+
+        {/* Owner Telegram ID Lookup + Live Profile Detection */}
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void identifyOwnerById(ownerIdInput);
+            }}
+            className="flex flex-wrap items-center gap-2 w-full lg:w-auto"
+          >
+            <label htmlFor="owner-id-lookup" className="text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
+              {t.telegramIdLabel}
+            </label>
+            <input
+              id="owner-id-lookup"
+              type="text"
+              inputMode="numeric"
+              value={ownerIdInput}
+              onChange={(e) => setOwnerIdInput(e.target.value)}
+              placeholder={t.telegramIdPlaceholder}
+              className="flex-1 min-w-[130px] sm:w-44 sm:flex-none px-3 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            />
+            <button
+              type="submit"
+              disabled={identifying}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-md hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap shrink-0 w-full sm:w-auto"
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              <span>{identifying ? t.detecting : t.detectProfile}</span>
+            </button>
+          </form>
+
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+            {currentSlotProfile ? (
+              <>
+                <ProfileAvatar
+                  profile={currentSlotProfile}
+                  fallbackLabel={actor === 'owner1' ? '1' : '2'}
+                  size="md"
+                />
+                <span className="font-medium text-slate-900 dark:text-slate-100 truncate max-w-[180px]">
+                  {currentSlotProfile.fullName ||
+                    (currentSlotProfile.username
+                      ? `@${currentSlotProfile.username}`
+                      : `ID ${currentSlotProfile.id}`)}
+                </span>
+                {currentSlotProfile.username && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono truncate">@{currentSlotProfile.username}</span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">ID: {currentSlotProfile.id}</span>
+                {currentSlotProfile.bio && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate max-w-full sm:max-w-[240px]">{currentSlotProfile.bio}</span>
+                  </>
+                )}
+              </>
+            ) : (
+              <span>
+                {configuredOwners.owner1 || configuredOwners.owner2 ? t.detectHint : t.secretsHint}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {identifyError && <p className="text-xs text-rose-600 dark:text-rose-400">{identifyError}</p>}
+
+        {groqReady === false && (
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-xs text-amber-700 dark:text-amber-300">
+            {t.groqMissingPrefix} <code className="font-mono">GROQ_API_KEY</code> {t.groqMissingSuffix}
+          </div>
+        )}
+      </div>
+
+      {actor === 'stranger' && (
+        <div className="p-4 border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 rounded-lg flex items-center gap-3 text-sm text-rose-800 dark:text-rose-200">
+          <Lock className="w-5 h-5 shrink-0" />
+          <span>{t.strangerBanner}</span>
+        </div>
+      )}
+
+      {/* Main 2-Column Interactive Studio */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-6 items-start">
+        {/* Left 7 cols: AI Content Generator + Mandatory 5-Button Approval Queue */}
+        <div className="xl:col-span-7 space-y-4 sm:space-y-6 min-w-0">
+          <section className="p-3.5 sm:p-5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                {t.generatorTitle}
+              </h2>
+              <span className="text-xs text-slate-500 shrink-0">{t.noAutoPublishNote}</span>
+            </div>
+
+            {/* Connected Telegram Channel Bar */}
+            <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300 shrink-0">
+                  {t.connectedChannelLabel}
+                </label>
+                <div className="flex items-center gap-2 flex-1 min-w-0 w-full">
+                  <select
+                    value={selectedChannelId}
+                    onChange={(e) => {
+                      setSelectedChannelId(e.target.value);
+                      setPublishError(null);
+                    }}
+                    className="flex-1 min-w-0 w-full px-2.5 py-1.5 text-xs font-semibold bg-white dark:bg-white text-slate-950 dark:text-slate-950 border border-slate-300 dark:border-slate-500 rounded-md"
+                  >
+                    {channels.length === 0 ? (
+                      <option value="" className="bg-white text-slate-950">
+                        {t.noChannelOption}
+                      </option>
+                    ) : (
+                      channels.map((ch) => (
+                        <option key={ch.chatId} value={String(ch.chatId)} className="bg-white text-slate-950">
+                          {ch.title} {ch.username ? `(@${ch.username})` : `(${ch.chatId})`}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void refreshChannels()}
+                    title={t.refreshTitle}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{t.refresh}</span>
+                  </button>
+                </div>
+              </div>
+
+              {selectedChannel && (
+                <div className="px-3 py-2 rounded-md bg-white dark:bg-white text-slate-950 dark:text-slate-950 border border-emerald-500 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-slate-950 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="truncate">
+                      {t.connectedBadgePrefix} {selectedChannel.title}{' '}
+                      {selectedChannel.username
+                        ? `(@${selectedChannel.username})`
+                        : `(ID: ${selectedChannel.chatId})`}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold text-slate-800 shrink-0">
+                    {selectedChannel.chatId}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={channelInput}
+                  onChange={(e) => setChannelInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleConnectChannel();
+                    }
+                  }}
+                  placeholder={t.channelPlaceholder}
+                  className="min-w-0 flex-1 w-full px-3 py-2 sm:py-1.5 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 rounded-md"
+                />
+                <button
+                  type="button"
+                  disabled={connectingChannel}
+                  onClick={() => void handleConnectChannel()}
+                  className="px-3.5 py-2 sm:py-1.5 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-md hover:opacity-90 disabled:opacity-50 whitespace-nowrap shrink-0 w-full sm:w-auto"
+                >
+                  {connectingChannel ? t.connecting : t.connectChannel}
+                </button>
+              </div>
+
+              {channels.length === 0 && !channelError && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">{t.channelHelper}</p>
+              )}
+              {channelError && <p className="text-xs text-rose-600 dark:text-rose-400">{channelError}</p>}
+            </div>
+
+            {/* Content Type + Topic + AI Image Toggle + Generate */}
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    {t.contentType}
+                  </label>
+                  <select
+                    value={preset}
+                    onChange={(e) => setPreset(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-semibold bg-white dark:bg-white text-slate-950 dark:text-slate-950 border border-slate-300 dark:border-slate-500 rounded-md"
+                  >
+                    {(['professional', 'motivational', 'ad', 'news', 'educational', 'fact'] as const).map((k) => (
+                      <option key={k} value={k} className="bg-white text-slate-950">
+                        {t.presets[k] ?? k}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    {t.topicLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={topicInput}
+                    onChange={(e) => setTopicInput(e.target.value)}
+                    placeholder={t.topicPlaceholder}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWithImage((prev) => !prev)}
+                  className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                    withImage
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-400 dark:border-emerald-700'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                  }`}
+                >
+                  {withImage ? <ImageIcon className="w-4 h-4 shrink-0" /> : <ImageOff className="w-4 h-4 shrink-0" />}
+                  <span>{withImage ? t.withImageOn : t.withImageOff}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={handleGeneratePost}
+                  className="inline-flex items-center justify-center gap-1.5 px-5 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{generating ? t.generatingBtn : t.generateBtn}</span>
+                </button>
+              </div>
+            </div>
+
+            {genError && <p className="text-xs text-rose-600 dark:text-rose-400">{genError}</p>}
+            {publishError && <p className="text-xs text-rose-600 dark:text-rose-400">{publishError}</p>}
+
+            {/* Approval Queue List */}
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 pt-2">
+              {drafts.map((post) => (
+                <div key={post.id} className="py-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                        Post #{post.id}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{post.channelTitle}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{t.presets[post.preset] ?? post.preset}</span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`font-medium ${
+                          post.status === 'published'
+                            ? 'text-emerald-600'
+                            : post.status === 'scheduled'
+                              ? 'text-blue-600'
+                              : post.status === 'cancelled'
+                                ? 'text-rose-600'
+                                : 'text-amber-600'
+                        }`}
+                      >
+                        {post.status === 'pending_approval' && t.statusPending}
+                        {post.status === 'published' && `${t.statusPublished} (${post.approvedBy})`}
+                        {post.status === 'scheduled' && `${t.statusScheduled}: ${post.scheduledFor}`}
+                        {post.status === 'cancelled' && t.statusCancelled}
+                      </span>
+                      {post.status === 'published' && post.telegramLink && (
+                        <a
+                          href={post.telegramLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                        >
+                          <span>{t.viewInChannel}</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Draft AI Image Section */}
+                  {post.imageLoading && (
+                    <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      <RefreshCw className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+                      <span>{t.generatingImage}</span>
+                    </div>
+                  )}
+
+                  {post.imageDataUrl && !post.imageLoading && (
+                    <div className="p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md space-y-2">
+                      <img
+                        src={post.imageDataUrl}
+                        alt={`Post #${post.id}`}
+                        className={`w-full max-w-xs max-h-64 object-cover rounded-md border border-slate-200 dark:border-slate-700 transition-opacity ${
+                          post.includeImage === false ? 'opacity-40 grayscale' : 'opacity-100'
+                        }`}
+                      />
+                      {post.status === 'pending_approval' && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDrafts((prev) =>
+                                prev.map((d) =>
+                                  d.id === post.id ? { ...d, includeImage: d.includeImage === false } : d
+                                )
+                              )
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded border transition-colors ${
+                              post.includeImage !== false
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-400 dark:border-emerald-700'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {post.includeImage !== false ? (
+                              <ImageIcon className="w-3.5 h-3.5" />
+                            ) : (
+                              <ImageOff className="w-3.5 h-3.5" />
+                            )}
+                            <span>{post.includeImage !== false ? t.imageIncludedBadge : t.imageSkippedBadge}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void generateImageForDraft(
+                                post.id,
+                                post.topic || post.content.slice(0, 120),
+                                post.content,
+                                post.preset
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>{t.regenerateImageBtn}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {!post.imageDataUrl && !post.imageLoading && post.status === 'pending_approval' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void generateImageForDraft(
+                            post.id,
+                            post.topic || topicInput || post.content.slice(0, 120),
+                            post.content,
+                            post.preset
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 bg-blue-50/60 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-950/60 rounded transition-colors"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>{t.attachImageBtn}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {post.imageError && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400">{post.imageError}</p>
+                  )}
+
+                  {editingPostId === post.id ? (
+                    <div className="space-y-2">
+                      <textarea
+                        rows={4}
+                        value={editText}
+                        onChange={(e) => setEditText(e.target.value)}
+                        className="w-full p-2.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEdit(post.id)}
+                          className="px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded-md"
+                        >
+                          {t.save}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPostId(null)}
+                          className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 rounded-md"
+                        >
+                          {t.cancel}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
+                      {post.content}
+                    </p>
+                  )}
+
+                  {schedulingPostId === post.id && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={scheduleInput}
+                        onChange={(e) => setScheduleInput(e.target.value)}
+                        className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 dark:border-slate-700 rounded-md bg-slate-50 dark:bg-slate-950"
+                      />
+                      <button
+                        type="button"
+                        disabled={publishingPostId === post.id}
+                        onClick={() => void handleConfirmSchedule(post.id)}
+                        className="px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md whitespace-nowrap shrink-0"
+                      >
+                        {publishingPostId === post.id ? t.saving : t.confirmSchedule}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Exact 5 Approval Buttons + Race Condition Simulation */}
+                  {post.status === 'pending_approval' && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={publishingPostId === post.id}
+                        onClick={() => void handleApprovePost(post.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-md whitespace-nowrap shrink-0"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>{publishingPostId === post.id ? t.publishingBtn : t.approveBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPostId(post.id);
+                          setEditText(post.content);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{t.editBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCancelPost(post.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-rose-300 text-rose-700 dark:text-rose-300 dark:border-rose-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md whitespace-nowrap shrink-0"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>{t.cancelBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSchedulingPostId(post.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
+                      >
+                        <CalendarClock className="w-3.5 h-3.5" />
+                        <span>{t.scheduleBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewPost(post)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{t.previewBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDualRaceTest(post.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-md whitespace-nowrap shrink-0"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>{t.raceTestBtn}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Voice Command Intent Parser Tester */}
+          <section className="p-3.5 sm:p-5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <Mic className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>{t.voiceTitle}</span>
+              </h3>
+              <span className="text-xs text-slate-500">{t.voiceSubtitle}</span>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={voicePhrase}
+                onChange={(e) => setVoicePhrase(e.target.value)}
+                className="min-w-0 flex-1 w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
+              />
+              <button
+                type="button"
+                disabled={voiceLoading}
+                onClick={handleAnalyzeVoice}
+                className="px-4 py-2 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-md whitespace-nowrap shrink-0 w-full sm:w-auto"
+              >
+                {voiceLoading ? t.voiceAnalyzing : t.voiceAnalyzeBtn}
+              </button>
+            </div>
+            {voiceResult && (
+              <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-xs space-y-1 font-mono break-words">
+                <div>{t.voiceIntent}: {voiceResult.intent || '-'}</div>
+                <div>{t.voiceSummary}: {voiceResult.summary || '-'}</div>
+                <div>{t.voiceTime}: {voiceResult.scheduledTime || t.voiceTimeUnset}</div>
+                <div>
+                  {t.voiceConfirm}: {voiceResult.requiresConfirmation ? t.voiceConfirmYes : t.voiceConfirmNo}
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right 5 cols: Human-like AI Assistant + Daily Report + Honest Analytics + Audit Log */}
+        <div className="xl:col-span-5 space-y-4 sm:space-y-6 min-w-0">
+          <section className="p-3.5 sm:p-5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
+                <Bot className="w-4 h-4 text-blue-600 shrink-0" />
+                <span className="truncate">{t.assistantTitle}</span>
+              </h2>
+              <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded shrink-0">
+                {(['uz', 'ru', 'en'] as const).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => onLangChange(code)}
+                    className={`px-2 py-1 text-[11px] font-medium rounded uppercase ${
+                      lang === code
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {code}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 07:00 Morning Greeting Quick Mood Buttons */}
+            <div className="flex overflow-x-auto sm:flex-wrap gap-1.5 pb-0.5">
+              {t.moods.map((mood) => (
+                <button
+                  key={mood}
+                  type="button"
+                  onClick={() => sendAssistantMessage(`${t.moodPromptPrefix}: ${mood}`)}
+                  className="px-2.5 py-1 text-xs border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  {mood}
+                </button>
+              ))}
+            </div>
+
+            <div className="h-64 overflow-y-auto space-y-3 p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md">
+              {chatHistory.map((turn, idx) => (
+                <div
+                  key={idx}
+                  className={`text-xs leading-relaxed p-2.5 rounded-md whitespace-pre-wrap break-words ${
+                    turn.role === 'user'
+                      ? 'bg-blue-600 text-white ml-4 sm:ml-8'
+                      : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800 mr-4 sm:mr-8'
+                  }`}
+                >
+                  {turn.content}
+                </div>
+              ))}
+              {chatLoading && <p className="text-xs text-slate-400">...</p>}
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') sendAssistantMessage();
+                }}
+                placeholder={t.assistantPlaceholder}
+                className="min-w-0 flex-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
+              />
+              <button
+                type="button"
+                disabled={chatLoading}
+                onClick={() => sendAssistantMessage()}
+                className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-md whitespace-nowrap shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{I18N[lang].chat.send}</span>
+              </button>
+            </div>
+          </section>
+
+          {/* Daily 07:00 Morning Greeting + Channel Stats Chart */}
+          <section className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-lg space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {t.dailyCardTitle}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t.dailyCardDesc}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={sendingDailyReport}
+                onClick={async () => {
+                  if (!guardOwner()) return;
+                  setSendingDailyReport(true);
+                  setDailyReportStatus(null);
+                  try {
+                    const res = await fetch('/api/studio/send-daily-report', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ approvedByRole: actor }),
+                    });
+                    const data = await parseApiJson<{
+                      ownersNotified?: number;
+                      channelsReported?: number;
+                    }>(res);
+                    if (!res.ok) throw new Error(data.error || 'Error');
+                    const msg = `✓ ${data.ownersNotified ?? 0} OWNER · ${data.channelsReported ?? 0} ch`;
+                    setDailyReportStatus(msg);
+                    pushAudit(msg);
+                  } catch (err) {
+                    setDailyReportStatus(err instanceof Error ? err.message : 'Error');
+                  } finally {
+                    setSendingDailyReport(false);
+                  }
+                }}
+                className="px-3.5 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md whitespace-nowrap shrink-0 w-full sm:w-auto"
+              >
+                {sendingDailyReport ? t.dailyCardSending : t.dailyCardBtn}
+              </button>
+            </div>
+            {dailyReportStatus && (
+              <p className="text-xs text-emerald-600 dark:text-emerald-400">{dailyReportStatus}</p>
+            )}
+          </section>
+
+          {/* Honest Telegram Bot API Analytics Note */}
+          <section className="p-3.5 sm:p-4 border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 rounded-lg space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{t.analyticsTitle}</span>
+            </div>
+            <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+              {t.analyticsDesc}
+            </p>
+          </section>
+
+          {/* Audit Log */}
+          <section className="p-3.5 sm:p-5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-3">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{t.auditTitle}</h3>
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="py-2 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="font-medium text-slate-800 dark:text-slate-200 block">{log.action}</span>
+                    <span className="text-[11px] text-slate-500">
+                      {log.actor} · <span className="font-mono tabular-nums">{log.time}</span>
+                    </span>
+                  </div>
+                  <span
+                    className={`font-mono text-[11px] shrink-0 ${
+                      log.status === 'success' ? 'text-emerald-600' : 'text-rose-600'
+                    }`}
+                  >
+                    {log.status === 'success' ? t.auditOk : t.auditDenied}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+
+      {/* Preview Modal */}
+      {previewPost && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                {t.previewTitle(previewPost.id)}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPreviewPost(null)}
+                className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              >
+                {t.close}
+              </button>
+            </div>
+            {previewPost.imageDataUrl && previewPost.includeImage !== false && (
+              <img
+                src={previewPost.imageDataUrl}
+                alt={`Post #${previewPost.id}`}
+                className="w-full max-h-72 object-cover rounded-md border border-slate-200 dark:border-slate-700"
+              />
+            )}
+            <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-sm whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto">
+              {previewPost.content}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

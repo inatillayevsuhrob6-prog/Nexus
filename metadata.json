@@ -1,0 +1,8 @@
+{
+  "name": "NEXUS AI MANAGER",
+  "description": "Professional AI-Powered Telegram Channel Management & Personal Assistant — Complete Python/Aiogram 3 production suite and interactive owner console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
