@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     owner_id_1: int = Field(..., gt=0, description="Primary Owner Telegram User ID")
     owner_id_2: int = Field(..., gt=0, description="Secondary Owner Telegram User ID")
     web_app_url: str = Field(
-        default="https://ais-pre-bafw4hdja7hzq4xgrto54i-881705901240.asia-east1.run.app",
+        default="https://nexus-1nns.onrender.com",
         description="HTTPS URL for the 'ILOVANI OCHISH' Web App button",
     )
 

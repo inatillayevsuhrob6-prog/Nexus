@@ -1424,11 +1424,24 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
   if (owner2 > 0) void resolveTelegramOwnerProfile(owner2);
   void syncBotCommands(token, botLanguage);
 
+  const rawWebAppEnv = process.env.WEB_APP_URL?.trim();
+  const rawRenderEnv = process.env.RENDER_EXTERNAL_URL?.trim();
   const appUrl =
-    process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-      ? process.env.APP_URL
-      : process.env.RENDER_EXTERNAL_URL ||
-        'https://ais-pre-bafw4hdja7hzq4xgrto54i-881705901240.asia-east1.run.app';
+    (rawWebAppEnv && rawWebAppEnv !== 'MY_APP_URL' ? rawWebAppEnv : null) ||
+    rawRenderEnv ||
+    'https://nexus-1nns.onrender.com';
+
+  void fetch(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      menu_button: {
+        type: 'web_app',
+        text: '🌐 Ilovani ochish',
+        web_app: { url: appUrl },
+      },
+    }),
+  }).catch(() => {});
 
   const ownerHistories = new Map<number, Array<{ role: 'user' | 'assistant'; content: string }>>();
   const botPendingDrafts = new Map<string, { topic: string; content: string; imageDataUrl?: string | null }>();
@@ -1924,11 +1937,11 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               });
               await tgCall('sendMessage', {
                 chat_id: msg.chat.id,
-                text: '🌐 Saytni ochib AI bilan suhbatlashish (agar Telegram ichida Google kirish so‘rasa, «Brauzerda ochish» tugmasini bosing):',
+                text: `🌐 Saytni ochib AI bilan suhbatlashish (${appUrl}):`,
                 reply_markup: {
                   inline_keyboard: [
                     [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
-                    [{ text: '🌐 Brauzerda ochish (Parolsiz)', url: appUrl }],
+                    [{ text: '🌐 Brauzerda ochish', url: appUrl }],
                   ],
                 },
               });
