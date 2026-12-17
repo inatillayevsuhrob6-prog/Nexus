@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -16,10 +16,13 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  UserCheck,
+  Trash2,
+  UserPlus,
+  Users,
   XCircle,
 } from 'lucide-react';
 import { I18N, type AppLang, type Translations } from '../i18n';
+import type { AuthOwnerProfile } from './LockScreen';
 
 interface ConnectedChannel {
   chatId: number;
@@ -60,12 +63,14 @@ interface ChatTurn {
   content: string;
 }
 
-type ActorRole = 'owner1' | 'owner2' | 'stranger';
+type ActorRole = 'owner1' | 'owner2' | 'owner' | 'stranger';
 
 interface DetectedOwnerProfile {
   id: number;
   role: ActorRole;
   authorized: boolean;
+  source?: 'env' | 'added';
+  isSelf?: boolean;
   fullName: string | null;
   username: string | null;
   bio: string | null;
@@ -74,25 +79,50 @@ interface DetectedOwnerProfile {
 }
 
 const ProfileAvatar: React.FC<{
-  profile: DetectedOwnerProfile | null;
+  profile: AuthOwnerProfile | DetectedOwnerProfile | null;
   fallbackLabel: string;
+  authToken: string;
   size?: 'sm' | 'md';
-}> = ({ profile, fallbackLabel, size = 'sm' }) => {
-  const [imgFailed, setImgFailed] = useState<boolean>(false);
+}> = ({ profile, fallbackLabel, authToken, size = 'sm' }) => {
+  const [blobSrc, setBlobSrc] = useState<string | null>(null);
   const dimClass = size === 'md' ? 'w-7 h-7 text-xs' : 'w-5 h-5 text-[10px]';
   const initial = (profile?.fullName || profile?.username || fallbackLabel).trim().slice(0, 1).toUpperCase();
 
   useEffect(() => {
-    setImgFailed(false);
-  }, [profile?.avatarUrl, profile?.id]);
+    let active = true;
+    let objectUrl: string | null = null;
+    setBlobSrc(null);
 
-  if (profile?.avatarUrl && !imgFailed) {
+    if (!profile?.avatarUrl || !authToken) {
+      return () => {
+        active = false;
+      };
+    }
+
+    fetch(profile.avatarUrl, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!active || !blob) return;
+        objectUrl = URL.createObjectURL(blob);
+        setBlobSrc(objectUrl);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [profile?.avatarUrl, profile?.id, authToken]);
+
+  if (blobSrc) {
     return (
       <img
-        src={profile.avatarUrl}
-        alt={profile.fullName || 'Profile'}
+        src={blobSrc}
+        alt={profile?.fullName || 'Profile'}
         referrerPolicy="no-referrer"
-        onError={() => setImgFailed(true)}
+        onError={() => setBlobSrc(null)}
         className={`${dimClass} rounded-full object-cover shrink-0 bg-slate-200 dark:bg-slate-700`}
       />
     );
@@ -108,38 +138,30 @@ const ProfileAvatar: React.FC<{
   );
 };
 
-interface TelegramWindow extends Window {
-  Telegram?: {
-    WebApp?: {
-      initDataUnsafe?: {
-        user?: {
-          id?: number;
-          first_name?: string;
-          last_name?: string;
-          username?: string;
-        };
-      };
-    };
-  };
-}
-
 interface InteractiveConsoleProps {
   lang: AppLang;
   onLangChange: (lang: AppLang) => void;
+  authToken: string;
+  authUser: AuthOwnerProfile;
+  onAuthExpired: () => void;
   t: Translations['console'];
 }
 
-export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, onLangChange, t }) => {
-  const [actor, setActor] = useState<ActorRole>('owner1');
+export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
+  lang,
+  onLangChange,
+  authToken,
+  authUser,
+  onAuthExpired,
+  t,
+}) => {
+  const actor: ActorRole = authUser.role === 'stranger' ? 'owner1' : authUser.role;
   const [stopAll, setStopAll] = useState<boolean>(false);
-  const [ownerIdInput, setOwnerIdInput] = useState<string>('');
-  const [identifying, setIdentifying] = useState<boolean>(false);
-  const [identifyError, setIdentifyError] = useState<string | null>(null);
-  const [activeProfile, setActiveProfile] = useState<DetectedOwnerProfile | null>(null);
-  const [configuredOwners, setConfiguredOwners] = useState<{
-    owner1: DetectedOwnerProfile | null;
-    owner2: DetectedOwnerProfile | null;
-  }>({ owner1: null, owner2: null });
+  const [ownersList, setOwnersList] = useState<DetectedOwnerProfile[]>([{ ...authUser, isSelf: true }]);
+  const [newOwnerIdInput, setNewOwnerIdInput] = useState<string>('');
+  const [addingOwner, setAddingOwner] = useState<boolean>(false);
+  const [removingOwnerId, setRemovingOwnerId] = useState<number | null>(null);
+  const [ownerActionMsg, setOwnerActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [groqReady, setGroqReady] = useState<boolean | null>(null);
 
   // Content generator & approval queue
@@ -248,25 +270,9 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     setPostLang(lang);
   }, [lang, t]);
 
-  const currentSlotProfile =
-    activeProfile && activeProfile.role === actor
-      ? activeProfile
-      : actor === 'owner1'
-        ? configuredOwners.owner1
-        : actor === 'owner2'
-          ? configuredOwners.owner2
-          : null;
-
-  const actorLabel =
-    actor === 'stranger'
-      ? `${t.strangerShort}${activeProfile && !activeProfile.authorized ? ` (${activeProfile.id})` : ''}`
-      : currentSlotProfile
-        ? `${actor === 'owner1' ? 'OWNER #1' : 'OWNER #2'} · ${
-            currentSlotProfile.fullName || 'OK'
-          }${currentSlotProfile.username ? ` (@${currentSlotProfile.username})` : ''} · ID ${currentSlotProfile.id}`
-        : actor === 'owner1'
-          ? 'OWNER #1'
-          : 'OWNER #2';
+  const actorLabel = `${'OWNER #1'} · ${authUser.fullName || 'OK'}${
+    authUser.username ? ` (@${authUser.username})` : ''
+  } · ID ${authUser.id}`;
 
   const selectedChannel = channels.find((c) => String(c.chatId) === selectedChannelId) ?? null;
 
@@ -274,6 +280,19 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     const now = new Date().toTimeString().slice(0, 5);
     setAuditLogs((prev) => [{ id: Date.now(), time: now, actor: actorLabel, action, status }, ...prev.slice(0, 7)]);
   };
+
+  const authFetch = useCallback(
+    async (url: string, init: RequestInit = {}): Promise<Response> => {
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', `Bearer ${authToken}`);
+      const res = await fetch(url, { ...init, headers });
+      if (res.status === 401) {
+        onAuthExpired();
+      }
+      return res;
+    },
+    [authToken, onAuthExpired]
+  );
 
   const parseApiJson = async <T,>(res: Response): Promise<T & { error?: string }> => {
     const rawText = await res.text();
@@ -284,49 +303,60 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     }
   };
 
-  const identifyOwnerById = async (rawIdValue: string, autoDetected = false) => {
-    const numericId = Number(rawIdValue.trim());
+  const handleAddOwner = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericId = Number(newOwnerIdInput.trim());
     if (!Number.isInteger(numericId) || numericId <= 0) {
-      setIdentifyError(t.telegramIdPlaceholder);
+      setOwnerActionMsg({ type: 'err', text: t.telegramIdPlaceholder });
       return;
     }
-    setIdentifying(true);
-    setIdentifyError(null);
+    setAddingOwner(true);
+    setOwnerActionMsg(null);
     try {
-      const res = await fetch('/api/studio/identify-owner', {
+      const res = await authFetch('/api/studio/owners/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ telegramId: numericId }),
       });
-      const data = await parseApiJson<DetectedOwnerProfile>(res);
+      const data = await parseApiJson<{
+        ok?: boolean;
+        owner?: DetectedOwnerProfile;
+        owners?: DetectedOwnerProfile[];
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'Error');
-      setActiveProfile(data);
-      setActor(data.role);
-      if (data.role === 'owner1' || data.role === 'owner2') {
-        setConfiguredOwners((prev) => ({
-          ...prev,
-          [data.role]: data,
-        }));
-      }
-      const displayName =
-        [data.fullName, data.username ? `@${data.username}` : null].filter(Boolean).join(' ') ||
-        `ID ${data.id}`;
-      pushAudit(
-        data.authorized
-          ? `${autoDetected ? 'Telegram WebApp' : 'ID'}: ${displayName}`
-          : `ID ${data.id} — ${t.auditDenied}`,
-        data.authorized ? 'success' : 'denied'
-      );
+      if (Array.isArray(data.owners)) setOwnersList(data.owners);
+      setNewOwnerIdInput('');
+      const namePart = data.owner?.fullName || `ID ${numericId}`;
+      setOwnerActionMsg({ type: 'ok', text: `✓ ${namePart} OWNER sifatida qo‘shildi` });
+      pushAudit(`+ OWNER: ${namePart} (${numericId})`);
     } catch (err) {
-      setIdentifyError(err instanceof Error ? err.message : 'Error');
+      setOwnerActionMsg({ type: 'err', text: err instanceof Error ? err.message : 'Error' });
     } finally {
-      setIdentifying(false);
+      setAddingOwner(false);
+    }
+  };
+
+  const handleRemoveOwner = async (targetId: number) => {
+    setRemovingOwnerId(targetId);
+    setOwnerActionMsg(null);
+    try {
+      const res = await authFetch(`/api/studio/owners/${targetId}`, {
+        method: 'DELETE',
+      });
+      const data = await parseApiJson<{ owners?: DetectedOwnerProfile[] }>(res);
+      if (!res.ok) throw new Error(data.error || 'Error');
+      if (Array.isArray(data.owners)) setOwnersList(data.owners);
+      pushAudit(`- OWNER: ID ${targetId}`);
+    } catch (err) {
+      setOwnerActionMsg({ type: 'err', text: err instanceof Error ? err.message : 'Error' });
+    } finally {
+      setRemovingOwnerId(null);
     }
   };
 
   const refreshChannels = async () => {
     try {
-      const res = await fetch('/api/studio/channels');
+      const res = await authFetch('/api/studio/channels');
       const data = await parseApiJson<{ channels?: ConnectedChannel[] }>(res);
       if (res.ok && Array.isArray(data.channels)) {
         setChannels(data.channels);
@@ -344,7 +374,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
   };
 
   const handleConnectChannel = async () => {
-    if (!guardOwner()) return;
     const identifier = channelInput.trim();
     if (!identifier) {
       setChannelError(t.channelPlaceholder);
@@ -354,7 +383,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     setChannelError(null);
     setPublishError(null);
     try {
-      const res = await fetch('/api/studio/channels/connect', {
+      const res = await authFetch('/api/studio/channels/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier }),
@@ -379,48 +408,36 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
   };
 
   useEffect(() => {
-    fetch('/api/studio/provider')
-      .then((res) => res.json())
-      .then((data) => setGroqReady(data.activeProvider === 'groq'))
+    authFetch('/api/studio/provider')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setGroqReady(data.activeProvider === 'groq');
+      })
       .catch(() => {});
 
-    fetch('/api/studio/owners')
-      .then((res) => res.json())
+    authFetch('/api/studio/owners')
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        setConfiguredOwners({
-          owner1: data.owner1 ?? null,
-          owner2: data.owner2 ?? null,
-        });
-        if (data.owner1) {
-          setOwnerIdInput(String(data.owner1.id));
+        if (data && Array.isArray(data.owners)) {
+          setOwnersList(data.owners);
         }
       })
       .catch(() => {});
 
     void refreshChannels();
 
-    fetch('/api/studio/bot-settings')
-      .then((res) => res.json())
+    authFetch('/api/studio/bot-settings')
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.botLanguage === 'uz' || data?.botLanguage === 'ru' || data?.botLanguage === 'en') {
           setBotLang(data.botLanguage);
         }
       })
       .catch(() => {});
-
-    const tgUser = (window as TelegramWindow).Telegram?.WebApp?.initDataUnsafe?.user;
-    if (tgUser?.id) {
-      setOwnerIdInput(String(tgUser.id));
-      void identifyOwnerById(String(tgUser.id), true);
-    }
-  }, []);
+  }, [authFetch]);
 
   const guardOwner = (): boolean => {
-    if (actor === 'stranger') {
-      pushAudit(t.strangerShort, 'denied');
-      return false;
-    }
-    return true;
+    return authUser.authorized;
   };
 
   const generateImageForDraft = async (postId: number, topic: string, content: string, postPreset: string) => {
@@ -428,7 +445,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
       prev.map((d) => (d.id === postId ? { ...d, imageLoading: true, imageError: null } : d))
     );
     try {
-      const res = await fetch('/api/studio/generate-image', {
+      const res = await authFetch('/api/studio/generate-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic, content, preset: postPreset }),
@@ -474,7 +491,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     setPublishError(null);
     const channelTarget = selectedChannel;
     try {
-      const res = await fetch('/api/studio/generate-post', {
+      const res = await authFetch('/api/studio/generate-post', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -527,7 +544,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     setPublishError(null);
     const imageToSend = draft.includeImage !== false ? draft.imageDataUrl : undefined;
     try {
-      const res = await fetch('/api/studio/publish-post', {
+      const res = await authFetch('/api/studio/publish-post', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -615,7 +632,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     setPublishError(null);
     const imageToSend = draft.includeImage !== false ? draft.imageDataUrl : undefined;
     try {
-      const res = await fetch('/api/studio/publish-post', {
+      const res = await authFetch('/api/studio/publish-post', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -664,7 +681,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     if (!textOverride) setChatInput('');
     setChatLoading(true);
     try {
-      const res = await fetch('/api/studio/assistant', {
+      const res = await authFetch('/api/studio/assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: msg, language: lang, history: nextHistory }),
@@ -687,7 +704,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
     if (!guardOwner()) return;
     setVoiceLoading(true);
     try {
-      const res = await fetch('/api/studio/voice-intent', {
+      const res = await authFetch('/api/studio/voice-intent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ transcript: voicePhrase }),
@@ -711,64 +728,32 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
 
   return (
     <div className="space-y-4 sm:space-y-6">
-      {/* Owner Access Role Switcher, Auto Profile Lookup & STOP ALL Bar */}
-      <div className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-3">
+      {/* Verified Owner Bar + "Owner qo'shish" Panel + STOP ALL */}
+      <div className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 min-w-0">
-            <span className="text-xs font-medium text-slate-500 shrink-0">{t.activeProfile}</span>
-            <div className="grid grid-cols-3 sm:inline-flex p-1 bg-slate-100 dark:bg-slate-800 rounded-md gap-1 w-full sm:w-auto">
-              {(['owner1', 'owner2', 'stranger'] as const).map((key) => {
-                const slotProfile =
-                  key === 'owner1'
-                    ? configuredOwners.owner1
-                    : key === 'owner2'
-                      ? configuredOwners.owner2
-                      : activeProfile && !activeProfile.authorized
-                        ? activeProfile
-                        : null;
-                const slotText =
-                  key === 'stranger'
-                    ? slotProfile?.fullName || t.strangerShort
-                    : slotProfile
-                      ? slotProfile.fullName ||
-                        (slotProfile.username ? `@${slotProfile.username}` : `ID ${slotProfile.id}`)
-                      : key === 'owner1'
-                        ? t.profileSlot1
-                        : t.profileSlot2;
-
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      setActor(key);
-                      if (key === 'owner1' && configuredOwners.owner1) {
-                        setActiveProfile(configuredOwners.owner1);
-                        setOwnerIdInput(String(configuredOwners.owner1.id));
-                      } else if (key === 'owner2' && configuredOwners.owner2) {
-                        setActiveProfile(configuredOwners.owner2);
-                        setOwnerIdInput(String(configuredOwners.owner2.id));
-                      }
-                    }}
-                    className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors min-w-0 ${
-                      actor === key
-                        ? key === 'stranger'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                    }`}
-                  >
-                    {key !== 'stranger' && slotProfile && (
-                      <ProfileAvatar
-                        profile={slotProfile}
-                        fallbackLabel={key === 'owner1' ? '1' : '2'}
-                        size="sm"
-                      />
-                    )}
-                    <span className="truncate">{slotText}</span>
-                  </button>
-                );
-              })}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ProfileAvatar
+              profile={authUser}
+              fallbackLabel="O"
+              authToken={authToken}
+              size="md"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded">
+                  OWNER #1
+                </span>
+                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  {authUser.fullName || (authUser.username ? `@${authUser.username}` : `ID ${authUser.id}`)}
+                </span>
+                {authUser.username && (
+                  <span className="text-xs font-mono text-slate-500">@{authUser.username}</span>
+                )}
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">ID: {authUser.id}</span>
+              </div>
+              {authUser.bio && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{authUser.bio}</p>
+              )}
             </div>
           </div>
 
@@ -778,7 +763,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
               if (!guardOwner()) return;
               const next = !stopAll;
               setStopAll(next);
-              void fetch('/api/studio/stop-all', {
+              void authFetch('/api/studio/stop-all', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ stopAll: next }),
@@ -796,75 +781,97 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
           </button>
         </div>
 
-        {/* Owner Telegram ID Lookup + Live Profile Detection */}
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void identifyOwnerById(ownerIdInput);
-            }}
-            className="flex flex-wrap items-center gap-2 w-full lg:w-auto"
-          >
-            <label htmlFor="owner-id-lookup" className="text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
-              {t.telegramIdLabel}
-            </label>
+        {/* Owner qo'shish va Tasdiqlangan OWNER lar boshqaruvi */}
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>{t.ownersTitle}</span>
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{t.ownersDesc}</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {ownersList.map((owner) => (
+              <div
+                key={owner.id}
+                className="px-3 py-2 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <ProfileAvatar
+                    profile={owner}
+                    fallbackLabel="O"
+                    authToken={authToken}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {owner.fullName || (owner.username ? `@${owner.username}` : `ID ${owner.id}`)}
+                      </span>
+                      {owner.isSelf && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.2 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 rounded">
+                          {t.selfBadge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-500 tabular-nums">
+                      <span>{owner.id}</span>
+                      <span>·</span>
+                      <span>{owner.source === 'env' ? t.envBadge : t.addedBadge}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {owner.source === 'added' && !owner.isSelf && (
+                  <button
+                    type="button"
+                    disabled={removingOwnerId === owner.id}
+                    onClick={() => void handleRemoveOwner(owner.id)}
+                    title={t.removeOwnerBtn}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded border border-rose-200 dark:border-rose-900/50 shrink-0 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{t.removeOwnerBtn}</span>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <form onSubmit={handleAddOwner} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <input
-              id="owner-id-lookup"
               type="text"
               inputMode="numeric"
-              value={ownerIdInput}
-              onChange={(e) => setOwnerIdInput(e.target.value)}
-              placeholder={t.telegramIdPlaceholder}
-              className="flex-1 min-w-[130px] sm:w-44 sm:flex-none px-3 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              value={newOwnerIdInput}
+              onChange={(e) => setNewOwnerIdInput(e.target.value)}
+              placeholder={t.addOwnerPlaceholder}
+              className="flex-1 px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
             />
             <button
               type="submit"
-              disabled={identifying}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-md hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap shrink-0 w-full sm:w-auto"
+              disabled={addingOwner}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
             >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>{identifying ? t.detecting : t.detectProfile}</span>
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>{addingOwner ? t.addingOwner : t.addOwnerBtn}</span>
             </button>
           </form>
 
-          <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-            {currentSlotProfile ? (
-              <>
-                <ProfileAvatar
-                  profile={currentSlotProfile}
-                  fallbackLabel={actor === 'owner1' ? '1' : '2'}
-                  size="md"
-                />
-                <span className="font-medium text-slate-900 dark:text-slate-100 truncate max-w-[180px]">
-                  {currentSlotProfile.fullName ||
-                    (currentSlotProfile.username
-                      ? `@${currentSlotProfile.username}`
-                      : `ID ${currentSlotProfile.id}`)}
-                </span>
-                {currentSlotProfile.username && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono truncate">@{currentSlotProfile.username}</span>
-                  </>
-                )}
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">ID: {currentSlotProfile.id}</span>
-                {currentSlotProfile.bio && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate max-w-full sm:max-w-[240px]">{currentSlotProfile.bio}</span>
-                  </>
-                )}
-              </>
-            ) : (
-              <span>
-                {configuredOwners.owner1 || configuredOwners.owner2 ? t.detectHint : t.secretsHint}
-              </span>
-            )}
-          </div>
+          {ownerActionMsg && (
+            <p
+              className={`text-xs ${
+                ownerActionMsg.type === 'ok'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {ownerActionMsg.text}
+            </p>
+          )}
         </div>
-
-        {identifyError && <p className="text-xs text-rose-600 dark:text-rose-400">{identifyError}</p>}
 
         {groqReady === false && (
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-xs text-amber-700 dark:text-amber-300">
@@ -872,13 +879,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
           </div>
         )}
       </div>
-
-      {actor === 'stranger' && (
-        <div className="p-4 border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 rounded-lg flex items-center gap-3 text-sm text-rose-800 dark:text-rose-200">
-          <Lock className="w-5 h-5 shrink-0" />
-          <span>{t.strangerBanner}</span>
-        </div>
-      )}
 
       {/* Main 2-Column Interactive Studio */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-6 items-start">
@@ -1442,7 +1442,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
                     const next = e.target.value as AppLang;
                     setBotLang(next);
                     try {
-                      await fetch('/api/studio/bot-settings', {
+                      await authFetch('/api/studio/bot-settings', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ botLanguage: next }),
@@ -1471,7 +1471,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({ lang, on
                   setDailyReportStatus(null);
                   setDailySkippedOwners([]);
                   try {
-                    const res = await fetch('/api/studio/send-daily-report', {
+                    const res = await authFetch('/api/studio/send-daily-report', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ approvedByRole: actor, language: botLang }),

@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { Code2, Download, Layers, MessageSquare, Moon, Sun, TerminalSquare } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Code2, Download, Layers, Lock, MessageSquare, Moon, Sun, TerminalSquare } from 'lucide-react';
 import { ArchitectureView } from './components/ArchitectureView';
 import { CodebaseExplorer } from './components/CodebaseExplorer';
 import { InteractiveConsole } from './components/InteractiveConsole';
+import { LockScreen, type AuthOwnerProfile } from './components/LockScreen';
 import { WebChatView } from './components/WebChatView';
 import { I18N, type AppLang } from './i18n';
 
@@ -14,8 +15,10 @@ interface TelegramWebAppWindow extends Window {
       ready?: () => void;
       expand?: () => void;
       colorScheme?: 'light' | 'dark';
+      initData?: string;
       initDataUnsafe?: {
         user?: {
+          id?: number;
           first_name?: string;
           username?: string;
         };
@@ -29,6 +32,14 @@ export default function App() {
   const [requestedFile, setRequestedFile] = useState<string>('app/main.py');
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [tgUserName, setTgUserName] = useState<string | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthOwnerProfile | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [bootstrapRequired, setBootstrapRequired] = useState<boolean>(false);
+  const [hasBotToken, setHasBotToken] = useState<boolean>(false);
+  const [botUsername, setBotUsername] = useState<string | null>(null);
+  const [telegramDeniedError, setTelegramDeniedError] = useState<string | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState<boolean>(false);
   const [lang, setLang] = useState<AppLang>(() => {
     try {
       const saved = localStorage.getItem('nexus_ui_lang');
@@ -48,7 +59,29 @@ export default function App() {
     }
   };
 
+  const handleLockSession = useCallback(async () => {
+    const tokenToRevoke = authToken;
+    setAuthToken(null);
+    setAuthUser(null);
+    if (tokenToRevoke) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tokenToRevoke}` },
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+  }, [authToken]);
+
+  const handleAuthExpired = useCallback(() => {
+    setAuthToken(null);
+    setAuthUser(null);
+  }, []);
+
   useEffect(() => {
+    let active = true;
     const tg = (window as TelegramWebAppWindow).Telegram?.WebApp;
     if (tg) {
       tg.ready?.();
@@ -62,6 +95,54 @@ export default function App() {
         setTgUserName(firstName);
       }
     }
+
+    async function initAuth() {
+      setAuthChecking(true);
+      try {
+        const statusRes = await fetch('/api/auth/status');
+        const statusData = (await statusRes.json()) as {
+          bootstrapRequired?: boolean;
+          hasBotToken?: boolean;
+          botUsername?: string | null;
+        };
+        if (!active) return;
+        setBootstrapRequired(Boolean(statusData.bootstrapRequired));
+        setHasBotToken(Boolean(statusData.hasBotToken));
+        setBotUsername(statusData.botUsername ?? null);
+
+        const initData = tg?.initData?.trim();
+        if (initData) {
+          const waRes = await fetch('/api/auth/telegram-webapp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ initData }),
+          });
+          const waData = (await waRes.json()) as {
+            ok?: boolean;
+            token?: string;
+            currentUser?: AuthOwnerProfile;
+            error?: string;
+          };
+          if (!active) return;
+          if (waRes.ok && waData.token && waData.currentUser) {
+            setAuthToken(waData.token);
+            setAuthUser(waData.currentUser);
+            setTelegramDeniedError(null);
+          } else if (waRes.status === 403 || waRes.status === 401) {
+            setTelegramDeniedError(waData.error || 'Kirish taqiqlangan.');
+          }
+        }
+      } catch {
+        // Keep lock screen interactive if status request fails transiently
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    }
+
+    void initAuth();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const toggleTheme = () => {
@@ -71,6 +152,55 @@ export default function App() {
   };
 
   const t = I18N[lang];
+
+  if (!authToken || !authUser) {
+    return (
+      <LockScreen
+        lang={lang}
+        onLangChange={handleLangChange}
+        darkMode={darkMode}
+        onToggleTheme={toggleTheme}
+        t={t.lock}
+        checking={authChecking}
+        bootstrapRequired={bootstrapRequired}
+        hasBotToken={hasBotToken}
+        botUsername={botUsername}
+        telegramDeniedError={telegramDeniedError}
+        onAuthenticated={(token, user) => {
+          setAuthToken(token);
+          setAuthUser(user);
+          setTelegramDeniedError(null);
+          if (user.fullName) setTgUserName(user.fullName);
+        }}
+      />
+    );
+  }
+
+  const handleDownloadZip = async () => {
+    if (downloadingZip) return;
+    setDownloadingZip(true);
+    try {
+      const res = await fetch('/api/project/download', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.status === 401) {
+        handleAuthExpired();
+        return;
+      }
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'nexus_ai_manager.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
 
   const tabMeta: Record<ActiveTab, { label: string; shortLabel: string; title: string; subtitle: string }> = {
     chat: {
@@ -136,7 +266,10 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="text-[11px] text-slate-600 dark:text-slate-300 px-1 truncate">
+            👑 {authUser.fullName || `ID ${authUser.id}`}
+          </div>
           <button
             type="button"
             onClick={toggleTheme}
@@ -144,6 +277,14 @@ export default function App() {
           >
             <span>{darkMode ? t.shell.lightMode : t.shell.darkMode}</span>
             {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleLockSession()}
+            className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
+          >
+            <span>{t.shell.lockNow}</span>
+            <Lock className="w-3.5 h-3.5" />
           </button>
           <p className="text-[11px] text-slate-500 leading-relaxed">
             Python 3.12 · Aiogram 3 · Groq API · PostgreSQL · Redis
@@ -191,15 +332,25 @@ export default function App() {
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
 
-            <a
-              href="/api/project/download"
-              download="nexus_ai_manager.zip"
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
+            <button
+              type="button"
+              onClick={() => void handleLockSession()}
+              title={t.shell.lockNow}
+              className="lg:hidden inline-flex items-center justify-center w-8 h-8 border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950/30"
+            >
+              <Lock className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              disabled={downloadingZip}
+              onClick={() => void handleDownloadZip()}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span className="sm:hidden">.zip</span>
               <span className="hidden sm:inline">{t.shell.downloadZip}</span>
-            </a>
+            </button>
           </div>
         </header>
 
@@ -214,12 +365,33 @@ export default function App() {
           </div>
 
           {activeTab === 'chat' && (
-            <WebChatView telegramUserName={tgUserName} lang={lang} onLangChange={handleLangChange} t={t.chat} />
+            <WebChatView
+              telegramUserName={tgUserName || authUser.fullName}
+              lang={lang}
+              onLangChange={handleLangChange}
+              authToken={authToken}
+              onAuthExpired={handleAuthExpired}
+              t={t.chat}
+            />
           )}
           {activeTab === 'console' && (
-            <InteractiveConsole lang={lang} onLangChange={handleLangChange} t={t.console} />
+            <InteractiveConsole
+              lang={lang}
+              onLangChange={handleLangChange}
+              authToken={authToken}
+              authUser={authUser}
+              onAuthExpired={handleAuthExpired}
+              t={t.console}
+            />
           )}
-          {activeTab === 'codebase' && <CodebaseExplorer initialPath={requestedFile} t={t.codebase} />}
+          {activeTab === 'codebase' && (
+            <CodebaseExplorer
+              initialPath={requestedFile}
+              authToken={authToken}
+              onAuthExpired={handleAuthExpired}
+              t={t.codebase}
+            />
+          )}
           {activeTab === 'architecture' && (
             <ArchitectureView
               lang={lang}

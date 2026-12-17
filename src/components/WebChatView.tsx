@@ -11,6 +11,8 @@ interface WebChatViewProps {
   telegramUserName?: string | null;
   lang: AppLang;
   onLangChange: (lang: AppLang) => void;
+  authToken: string;
+  onAuthExpired: () => void;
   t: Translations['chat'];
 }
 
@@ -18,6 +20,8 @@ export const WebChatView: React.FC<WebChatViewProps> = ({
   telegramUserName,
   lang,
   onLangChange,
+  authToken,
+  onAuthExpired,
   t,
 }) => {
   const [providerLabel, setProviderLabel] = useState<string>('AI');
@@ -45,9 +49,18 @@ export const WebChatView: React.FC<WebChatViewProps> = ({
   }, [lang, telegramUserName, hasInteracted, t]);
 
   useEffect(() => {
-    fetch('/api/studio/provider')
-      .then((res) => res.json())
+    fetch('/api/studio/provider', {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((res) => {
+        if (res.status === 401) {
+          onAuthExpired();
+          return null;
+        }
+        return res.json();
+      })
       .then((data) => {
+        if (!data) return;
         if (data.activeProvider === 'groq') {
           setProviderLabel(`Groq · ${data.model}`);
         } else {
@@ -55,7 +68,7 @@ export const WebChatView: React.FC<WebChatViewProps> = ({
         }
       })
       .catch(() => {});
-  }, [t.noKey]);
+  }, [authToken, onAuthExpired, t.noKey]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -74,9 +87,16 @@ export const WebChatView: React.FC<WebChatViewProps> = ({
     try {
       const res = await fetch('/api/studio/assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({ message: text, language: lang, history: nextHistory }),
       });
+      if (res.status === 401) {
+        onAuthExpired();
+        return;
+      }
       const rawText = await res.text();
       let data: { reply?: string; error?: string } = {};
       try {

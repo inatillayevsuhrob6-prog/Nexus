@@ -21,10 +21,17 @@ function flattenFiles(nodes: TreeNode[]): TreeNode[] {
 
 interface CodebaseExplorerProps {
   initialPath?: string;
+  authToken: string;
+  onAuthExpired: () => void;
   t: Translations['codebase'];
 }
 
-export const CodebaseExplorer: React.FC<CodebaseExplorerProps> = ({ initialPath, t }) => {
+export const CodebaseExplorer: React.FC<CodebaseExplorerProps> = ({
+  initialPath,
+  authToken,
+  onAuthExpired,
+  t,
+}) => {
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({
     app: true,
@@ -54,10 +61,18 @@ export const CodebaseExplorer: React.FC<CodebaseExplorerProps> = ({ initialPath,
   useEffect(() => {
     let active = true;
     setLoadingTree(true);
-    fetch('/api/project/tree')
-      .then((res) => res.json())
+    fetch('/api/project/tree', {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((res) => {
+        if (res.status === 401) {
+          onAuthExpired();
+          return null;
+        }
+        return res.json();
+      })
       .then((data) => {
-        if (!active) return;
+        if (!active || !data) return;
         setTree(data.tree ?? []);
         setLoadingTree(false);
       })
@@ -69,20 +84,26 @@ export const CodebaseExplorer: React.FC<CodebaseExplorerProps> = ({ initialPath,
     return () => {
       active = false;
     };
-  }, []);
+  }, [authToken, onAuthExpired]);
 
   useEffect(() => {
     if (!selectedPath) return;
     let active = true;
     setLoadingFile(true);
     setError(null);
-    fetch(`/api/project/file?path=${encodeURIComponent(selectedPath)}`)
+    fetch(`/api/project/file?path=${encodeURIComponent(selectedPath)}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
       .then(async (res) => {
+        if (res.status === 401) {
+          onAuthExpired();
+          return null;
+        }
         if (!res.ok) throw new Error('Faylni o‘qishda xatolik');
         return res.json();
       })
       .then((data) => {
-        if (!active) return;
+        if (!active || !data) return;
         setFileContent(data.content ?? '');
         setFileBytes(data.bytes ?? 0);
         setLoadingFile(false);
@@ -95,7 +116,7 @@ export const CodebaseExplorer: React.FC<CodebaseExplorerProps> = ({ initialPath,
     return () => {
       active = false;
     };
-  }, [selectedPath]);
+  }, [selectedPath, authToken, onAuthExpired]);
 
   const allFiles = useMemo(() => flattenFiles(tree), [tree]);
   const filteredFiles = useMemo(() => {

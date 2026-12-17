@@ -25,6 +25,29 @@ export interface Translations {
     lightMode: string;
     toggleThemeAria: string;
     mobileNavAria: string;
+    lockNow: string;
+  };
+  lock: {
+    title: string;
+    subtitle: string;
+    checkingTelegram: string;
+    telegramDeniedTitle: string;
+    bootstrapTitle: string;
+    bootstrapDesc: string;
+    bootstrapBtn: string;
+    idLabel: string;
+    idPlaceholder: string;
+    requestCodeBtn: string;
+    sendingCode: string;
+    codeSentHint: (botUsername: string | null) => string;
+    codeLabel: string;
+    codePlaceholder: string;
+    verifyCodeBtn: string;
+    verifying: string;
+    changeIdBtn: string;
+    waitingTelegramConfirm: string;
+    openBotLink: string;
+    strangerNote: string;
   };
   chat: {
     title: string;
@@ -53,6 +76,15 @@ export interface Translations {
     detecting: string;
     detectHint: string;
     secretsHint: string;
+    ownersTitle: string;
+    ownersDesc: string;
+    addOwnerPlaceholder: string;
+    addOwnerBtn: string;
+    addingOwner: string;
+    removeOwnerBtn: string;
+    envBadge: string;
+    addedBadge: string;
+    selfBadge: string;
     groqMissingPrefix: string;
     groqMissingSuffix: string;
     generatorTitle: string;
@@ -181,6 +213,33 @@ export const I18N: Record<AppLang, Translations> = {
       lightMode: 'Yorug‘ rejim',
       toggleThemeAria: 'Mavzuni almashtirish',
       mobileNavAria: 'Mobil navigatsiya',
+      lockNow: 'Ekran qulfi',
+    },
+    lock: {
+      title: 'Kirish qulflangan · Faqat OWNER',
+      subtitle:
+        'Sayt va bot begona foydalanuvchilar uchun mutlaqo ishlamaydi. Kirish uchun tasdiqlangan OWNER Telegram ID ingizni kiriting.',
+      checkingTelegram: 'Telegram profili tekshirilmoqda...',
+      telegramDeniedTitle: 'Kirish taqiqlangan (Begona)',
+      bootstrapTitle: 'Birinchi OWNER ni ro‘yxatdan o‘tkazish',
+      bootstrapDesc:
+        'Hozircha birorta OWNER ID kiritilmagan. Birinchi asosiy OWNER Telegram ID ni kiriting:',
+      bootstrapBtn: 'Asosiy OWNER sifatida kirish',
+      idLabel: 'Tasdiqlangan OWNER Telegram ID:',
+      idPlaceholder: 'Masalan: 8317982282',
+      requestCodeBtn: 'Telegram orqali kirish kodi olish',
+      sendingCode: 'Yuborilmoqda...',
+      codeSentHint: (botUsername) =>
+        `Telegram bot${botUsername ? ` (@${botUsername})` : ''} orqali sizga 6 xonali kod va “✅ Kirishni tasdiqlash” tugmasi yuborildi.`,
+      codeLabel: '6 xonali tasdiqlash kodi:',
+      codePlaceholder: '123456',
+      verifyCodeBtn: 'Tasdiqlash va kirish',
+      verifying: 'Tekshirilmoqda...',
+      changeIdBtn: 'Boshqa ID kiritish',
+      waitingTelegramConfirm: 'Telegramda ✅ tasdiqlashingiz yoki kod kiritishingiz kutilmoqda...',
+      openBotLink: 'Telegram botni ochish',
+      strangerNote:
+        'Begona foydalanuvchilar sayt va botdan foydalana olmaydi. Faqat mavjud OWNER “Owner qo‘shish” bo‘limidan sizning ID ingizni qo‘shsa kirish ochiladi.',
     },
     chat: {
       title: 'NEXUS AI Suhbatdosh',
@@ -217,6 +276,15 @@ export const I18N: Record<AppLang, Translations> = {
       detecting: 'Aniqlanmoqda...',
       detectHint: 'Telegram ID kiriting — profil rasmi va ma’lumotlari avtomatik chiqadi',
       secretsHint: 'OWNER_ID_1 va OWNER_ID_2 ni Settings → Secrets da kiriting',
+      ownersTitle: 'Owner qo‘shish va tasdiqlangan OWNER lar',
+      ownersDesc: 'Faqat shu ro‘yxatdagi Telegram ID egalari sayt va botga kira oladi. Begonalar uchun ekran ham, bot ham qulf.',
+      addOwnerPlaceholder: 'Yangi OWNER Telegram ID (masalan: 123456789)',
+      addOwnerBtn: 'Owner qo‘shish',
+      addingOwner: 'Qo‘shilmoqda...',
+      removeOwnerBtn: 'O‘chirish',
+      envBadge: 'Asosiy (.env)',
+      addedBadge: 'Qo‘shilgan',
+      selfBadge: 'Siz',
       groqMissingPrefix: 'Groq AI hozircha ulanmagan: AI Studio’ning Settings → Secrets bo‘limiga',
       groqMissingSuffix: 'ni qo‘shing.',
       generatorTitle: 'AI Kontent Generator va Tasdiqlash Navbati',
@@ -358,6 +426,33 @@ export const I18N: Record<AppLang, Translations> = {
       lightMode: 'Светлая тема',
       toggleThemeAria: 'Переключить тему',
       mobileNavAria: 'Мобильная навигация',
+      lockNow: 'Заблокировать',
+    },
+    lock: {
+      title: 'Экран заблокирован · Только OWNER',
+      subtitle:
+        'Сайт и бот полностью отключены для посторонних. Для входа введите подтверждённый Telegram ID владельца.',
+      checkingTelegram: 'Проверка профиля Telegram...',
+      telegramDeniedTitle: 'Доступ запрещён',
+      bootstrapTitle: 'Регистрация первого OWNER',
+      bootstrapDesc:
+        'В системе пока нет OWNER ID. Укажите Telegram ID первого владельца:',
+      bootstrapBtn: 'Войти как главный OWNER',
+      idLabel: 'Telegram ID владельца (OWNER):',
+      idPlaceholder: 'Например: 8317982282',
+      requestCodeBtn: 'Получить код через Telegram',
+      sendingCode: 'Отправка...',
+      codeSentHint: (botUsername) =>
+        `Через Telegram-бот${botUsername ? ` (@${botUsername})` : ''} отправлен 6-значный код и кнопка «✅ Подтвердить вход».`,
+      codeLabel: '6-значный код подтверждения:',
+      codePlaceholder: '123456',
+      verifyCodeBtn: 'Подтвердить и войти',
+      verifying: 'Проверка...',
+      changeIdBtn: 'Ввести другой ID',
+      waitingTelegramConfirm: 'Ожидание подтверждения в Telegram или ввода кода...',
+      openBotLink: 'Открыть Telegram-бота',
+      strangerNote:
+        'Посторонние не могут пользоваться сайтом и ботом. Доступ возможен только после добавления вашего ID действующим OWNER в разделе «Owner qo‘shish».',
     },
     chat: {
       title: 'NEXUS ИИ Собеседник',
@@ -394,6 +489,15 @@ export const I18N: Record<AppLang, Translations> = {
       detecting: 'Определение...',
       detectHint: 'Введите Telegram ID — фото и данные профиля загрузятся автоматически',
       secretsHint: 'Укажите OWNER_ID_1 и OWNER_ID_2 в Settings → Secrets',
+      ownersTitle: 'Добавить OWNER и список владельцев',
+      ownersDesc: 'Только пользователи из этого списка имеют доступ к сайту и боту. Для посторонних всё заблокировано.',
+      addOwnerPlaceholder: 'Новый Telegram ID владельца (например: 123456789)',
+      addOwnerBtn: 'Добавить OWNER',
+      addingOwner: 'Добавление...',
+      removeOwnerBtn: 'Удалить',
+      envBadge: 'Основной (.env)',
+      addedBadge: 'Добавлен',
+      selfBadge: 'Вы',
       groqMissingPrefix: 'Groq AI пока не подключён: добавьте в Settings → Secrets ключ',
       groqMissingSuffix: '.',
       generatorTitle: 'Генератор Контента и Очередь Одобрения',
@@ -535,6 +639,33 @@ export const I18N: Record<AppLang, Translations> = {
       lightMode: 'Light mode',
       toggleThemeAria: 'Toggle theme',
       mobileNavAria: 'Mobile navigation',
+      lockNow: 'Lock Screen',
+    },
+    lock: {
+      title: 'Access Locked · OWNER Only',
+      subtitle:
+        'Both the website and Telegram bot are completely disabled for strangers. Sign in with an authorized OWNER Telegram ID.',
+      checkingTelegram: 'Verifying Telegram profile...',
+      telegramDeniedTitle: 'Access Denied',
+      bootstrapTitle: 'Register First OWNER',
+      bootstrapDesc:
+        'No OWNER ID is configured yet. Enter the primary OWNER Telegram ID:',
+      bootstrapBtn: 'Enter as Primary OWNER',
+      idLabel: 'Authorized OWNER Telegram ID:',
+      idPlaceholder: 'Example: 8317982282',
+      requestCodeBtn: 'Send Login Code via Telegram',
+      sendingCode: 'Sending...',
+      codeSentHint: (botUsername) =>
+        `A 6-digit code and a “✅ Confirm Login” button were sent via Telegram bot${botUsername ? ` (@${botUsername})` : ''}.`,
+      codeLabel: '6-digit verification code:',
+      codePlaceholder: '123456',
+      verifyCodeBtn: 'Verify & Unlock',
+      verifying: 'Verifying...',
+      changeIdBtn: 'Use another ID',
+      waitingTelegramConfirm: 'Waiting for code entry or ✅ approval in Telegram...',
+      openBotLink: 'Open Telegram Bot',
+      strangerNote:
+        'Strangers cannot access the site or bot. An existing OWNER must add your Telegram ID in the “Add OWNER” panel first.',
     },
     chat: {
       title: 'NEXUS AI Assistant',
@@ -571,6 +702,15 @@ export const I18N: Record<AppLang, Translations> = {
       detecting: 'Detecting...',
       detectHint: 'Enter a Telegram ID to automatically load avatar and profile details',
       secretsHint: 'Set OWNER_ID_1 and OWNER_ID_2 in Settings → Secrets',
+      ownersTitle: 'Add OWNER & Authorized Owners',
+      ownersDesc: 'Only Telegram IDs listed here can access the site or bot. Strangers remain locked out everywhere.',
+      addOwnerPlaceholder: 'New OWNER Telegram ID (e.g. 123456789)',
+      addOwnerBtn: 'Add OWNER',
+      addingOwner: 'Adding...',
+      removeOwnerBtn: 'Remove',
+      envBadge: 'Core (.env)',
+      addedBadge: 'Added',
+      selfBadge: 'You',
       groqMissingPrefix: 'Groq AI is not connected yet: add',
       groqMissingSuffix: 'in Settings → Secrets.',
       generatorTitle: 'AI Content Generator & Approval Queue',
