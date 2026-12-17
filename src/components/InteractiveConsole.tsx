@@ -8,6 +8,7 @@ import {
   Eye,
   Image as ImageIcon,
   ImageOff,
+  Link2,
   Lock,
   Mic,
   Pencil,
@@ -48,6 +49,7 @@ interface DraftPost {
   includeImage?: boolean;
   imageLoading?: boolean;
   imageError?: string | null;
+  analyzedSources?: string[];
 }
 
 interface AuditEntry {
@@ -172,6 +174,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [topicInput, setTopicInput] = useState<string>(
     '2026-yilda Telegram kanallarini AI yordamida avtomatlashtirishning 3 ta amaliy foydasi'
   );
+  const [sourceLinksInput, setSourceLinksInput] = useState<string>('');
   const [withImage, setWithImage] = useState<boolean>(true);
   const [generating, setGenerating] = useState<boolean>(false);
   const [genError, setGenError] = useState<string | null>(null);
@@ -504,35 +507,46 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     setGenError(null);
     setPublishError(null);
     const channelTarget = selectedChannel;
+    const defaultSampleTopic = '2026-yilda Telegram kanallarini AI yordamida avtomatlashtirishning 3 ta amaliy foydasi';
+    const trimmedLinks = sourceLinksInput.trim();
+    const effectiveInputTopic =
+      trimmedLinks && topicInput.trim() === defaultSampleTopic ? '' : topicInput.trim();
     try {
       const res = await authFetch('/api/studio/generate-post', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           preset,
-          topic: topicInput,
+          topic: effectiveInputTopic,
+          sourceLinks: trimmedLinks,
           language: postLang,
           ...(channelTarget ? { channelTitle: channelTarget.title } : {}),
         }),
       });
-      const data = await parseApiJson<{ content: string }>(res);
+      const data = await parseApiJson<{
+        content: string;
+        analyzedSources?: string[];
+        imageTopicHint?: string;
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'AI error');
       const newPostId = Math.floor(105 + Math.random() * 800);
+      const effectiveTopic = data.imageTopicHint || topicInput || sourceLinksInput;
       const newPost: DraftPost = {
         id: newPostId,
         channelTitle: channelTarget ? channelTarget.title : t.defaultDraftChannel,
         preset,
-        topic: topicInput,
+        topic: effectiveTopic,
         content: data.content,
         status: 'pending_approval',
         includeImage: withImage,
         imageLoading: withImage,
+        analyzedSources: Array.isArray(data.analyzedSources) ? data.analyzedSources : [],
       };
       setDrafts((prev) => [newPost, ...prev]);
       pushAudit(`Post #${newPost.id} (${t.statusPending})`);
 
       if (withImage) {
-        void generateImageForDraft(newPostId, topicInput, data.content, preset);
+        void generateImageForDraft(newPostId, effectiveTopic, data.content, preset);
       }
     } catch (err) {
       setGenError(err instanceof Error ? err.message : 'Error');
@@ -1039,6 +1053,22 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                     className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
                   />
                 </div>
+                <div className="sm:col-span-12">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    {t.sourceLinksLabel}
+                  </label>
+                  <div className="relative">
+                    <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={sourceLinksInput}
+                      onChange={(e) => setSourceLinksInput(e.target.value)}
+                      placeholder={t.sourceLinksPlaceholder}
+                      className="w-full pl-8 pr-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">{t.sourceLinksHelper}</p>
+                </div>
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
@@ -1075,7 +1105,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
               {drafts.map((post) => (
                 <div key={post.id} className="py-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
                         Post #{post.id}
                       </span>
@@ -1083,6 +1113,14 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                       <span>{post.channelTitle}</span>
                       <span aria-hidden="true">·</span>
                       <span>{t.presets[post.preset] ?? post.preset}</span>
+                      {post.analyzedSources && post.analyzedSources.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-blue-600 dark:text-blue-400 font-medium">
+                            {t.analyzedPrefix} {post.analyzedSources.join(', ')}
+                          </span>
+                        </>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span

@@ -114,6 +114,10 @@ export interface Translations {
     presets: Record<string, string>;
     topicLabel: string;
     topicPlaceholder: string;
+    sourceLinksLabel: string;
+    sourceLinksPlaceholder: string;
+    sourceLinksHelper: string;
+    analyzedPrefix: string;
     generateBtn: string;
     generatingBtn: string;
     withImageOn: string;
@@ -337,7 +341,11 @@ export const I18N: Record<AppLang, Translations> = {
         fact: 'Qiziqarli fakt',
       },
       topicLabel: 'Mavzu yoki g‘oya',
-      topicPlaceholder: 'Post mavzusini kiriting...',
+      topicPlaceholder: 'Post mavzusini yoki sayt/bot havolasini kiriting...',
+      sourceLinksLabel: 'Sayt va/yoki Telegram bot havolasi (ixtiyoriy)',
+      sourceLinksPlaceholder: 'https://sayt.uz va/yoki https://t.me/bot (@bot)',
+      sourceLinksHelper: 'Sayt yoki bot havolasini tashlasangiz, AI uni o‘rganib chiqib kanalga tayyor e’lon yozadi.',
+      analyzedPrefix: 'O‘rganildi:',
       generateBtn: 'AI bilan yaratish',
       generatingBtn: 'Yaratilmoqda...',
       withImageOn: 'AI rasm bilan: YOQILGAN',
@@ -566,7 +574,11 @@ export const I18N: Record<AppLang, Translations> = {
         fact: 'Интересный факт',
       },
       topicLabel: 'Тема или идея',
-      topicPlaceholder: 'Введите тему поста...',
+      topicPlaceholder: 'Введите тему поста или ссылку на сайт/бота...',
+      sourceLinksLabel: 'Ссылка на сайт и/или Telegram-бот (необязательно)',
+      sourceLinksPlaceholder: 'https://site.uz и/или https://t.me/bot (@bot)',
+      sourceLinksHelper: 'Укажите ссылку на сайт или бот — ИИ изучит её и напишет готовое объявление для канала.',
+      analyzedPrefix: 'Изучено:',
       generateBtn: 'Создать с ИИ',
       generatingBtn: 'Создаётся...',
       withImageOn: 'ИИ-картинка: ВКЛ',
@@ -795,7 +807,11 @@ export const I18N: Record<AppLang, Translations> = {
         fact: 'Interesting fact',
       },
       topicLabel: 'Topic or idea',
-      topicPlaceholder: 'Enter post topic...',
+      topicPlaceholder: 'Enter post topic or website/bot link...',
+      sourceLinksLabel: 'Website and/or Telegram bot link (optional)',
+      sourceLinksPlaceholder: 'https://site.com and/or https://t.me/bot (@bot)',
+      sourceLinksHelper: 'Paste a website or bot link and AI will inspect it to write a ready-to-post channel announcement.',
+      analyzedPrefix: 'Analyzed:',
       generateBtn: 'Generate with AI',
       generatingBtn: 'Generating...',
       withImageOn: 'AI Image: ON',

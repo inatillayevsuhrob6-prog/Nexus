@@ -1,8 +1,10 @@
 import 'dotenv/config';
 import express, { NextFunction, Request, Response } from 'express';
 import crypto from 'crypto';
+import dns from 'dns';
 import fs from 'fs';
 import http from 'http';
+import net from 'net';
 import path from 'path';
 import JSZip from 'jszip';
 import { createServer as createViteServer } from 'vite';
@@ -2198,6 +2200,443 @@ function buildTelegramPostInstructions(lang: BotLang, preset: string, topic: str
   };
 }
 
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase();
+  if (!ip) return true;
+  if (ip === '::1' || ip === '::' || ip === '0.0.0.0') return true;
+  if (ip.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(ip.slice(7));
+  }
+  const v4 = net.isIPv4(ip);
+  if (v4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80') || ip.startsWith('ff')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function validatePublicHttpUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return null;
+    }
+    if (net.isIP(host)) {
+      return isPrivateOrReservedIp(host) ? null : parsed;
+    }
+    const lookedUp = await dns.promises.lookup(host, { all: true });
+    if (!lookedUp.length) return null;
+    for (const entry of lookedUp) {
+      if (isPrivateOrReservedIp(entry.address)) return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPublicHtmlSafe(rawUrl: string): Promise<{ finalUrl: string; html: string } | null> {
+  let currentUrl = rawUrl.trim();
+  for (let hop = 0; hop < 3; hop++) {
+    const safeUrl = await validatePublicHttpUrl(currentUrl);
+    if (!safeUrl) return null;
+    try {
+      const res = await fetch(safeUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8500),
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; NexusAnalyzer/1.0)',
+          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.8',
+        },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return null;
+        currentUrl = new URL(loc, safeUrl).toString();
+        continue;
+      }
+      if (!res.ok) return null;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType && !contentType.includes('text/') && !contentType.includes('html') && !contentType.includes('xml')) {
+        return null;
+      }
+      const rawText = await res.text();
+      return { finalUrl: safeUrl.toString(), html: rawText.slice(0, 420_000) };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ');
+}
+
+function extractTagContent(html: string, regex: RegExp): string {
+  const m = html.match(regex);
+  if (!m?.[1]) return '';
+  return decodeHtmlEntities(m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
+function extractMetaContent(html: string, attrName: string, attrValue: string): string {
+  const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re1 = new RegExp(
+    `<meta[^>]*\\b${attrName}=["']${escaped}["'][^>]*\\bcontent=["']([^"']+)["'][^>]*>`,
+    'i'
+  );
+  const re2 = new RegExp(
+    `<meta[^>]*\\bcontent=["']([^"']+)["'][^>]*\\b${attrName}=["']${escaped}["'][^>]*>`,
+    'i'
+  );
+  const raw = html.match(re1)?.[1] || html.match(re2)?.[1] || '';
+  return decodeHtmlEntities(raw.replace(/\s+/g, ' ').trim());
+}
+
+function extractVisiblePageSummary(html: string): {
+  title: string;
+  description: string;
+  headings: string[];
+  bodySnippet: string;
+} {
+  const title =
+    extractMetaContent(html, 'property', 'og:title') ||
+    extractTagContent(html, /<title[^>]*>([\s\S]*?)<\/title>/i);
+  const description =
+    extractMetaContent(html, 'property', 'og:description') ||
+    extractMetaContent(html, 'name', 'description') ||
+    extractMetaContent(html, 'name', 'twitter:description');
+
+  const headings: string[] = [];
+  const headingMatches = html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi);
+  for (const m of headingMatches) {
+    const clean = decodeHtmlEntities(m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+    if (clean && clean.length >= 3 && !headings.includes(clean)) {
+      headings.push(clean.slice(0, 140));
+    }
+    if (headings.length >= 8) break;
+  }
+
+  const withoutScripts = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ');
+  const plainText = decodeHtmlEntities(
+    withoutScripts.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+  ).slice(0, 2200);
+
+  return { title, description, headings, bodySnippet: plainText };
+}
+
+function extractLinkTargets(rawText: string): { webUrls: string[]; tgHandles: string[] } {
+  const webUrls: string[] = [];
+  const tgHandles: string[] = [];
+  const seenWeb = new Set<string>();
+  const seenTg = new Set<string>();
+
+  const pushTg = (rawHandle: string) => {
+    const clean = rawHandle.replace(/^@+/, '').trim();
+    if (!clean || clean.length < 3) return;
+    if (/^(joinchat|addstickers|share|proxy|iv|s|c)$/i.test(clean)) return;
+    const key = clean.toLowerCase();
+    if (!seenTg.has(key)) {
+      seenTg.add(key);
+      tgHandles.push(clean);
+    }
+  };
+
+  const urlRegex = /https?:\/\/[^\s<>"'`]+/gi;
+  for (const m of rawText.matchAll(urlRegex)) {
+    const cleaned = m[0].replace(/[),.;!?]+$/, '');
+    try {
+      const parsed = new URL(cleaned);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 't.me' || host === 'www.t.me' || host === 'telegram.me' || host === 'www.telegram.me') {
+        const seg = parsed.pathname.split('/').filter(Boolean)[0] || '';
+        if (seg && !seg.startsWith('+')) pushTg(seg);
+      } else if (!seenWeb.has(parsed.toString())) {
+        seenWeb.add(parsed.toString());
+        webUrls.push(parsed.toString());
+      }
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+
+  const bareTmeRegex = /(?:^|[\s(,])(?:t\.me|telegram\.me)\/([A-Za-z0-9_]{3,64})/gi;
+  for (const m of rawText.matchAll(bareTmeRegex)) {
+    if (m[1]) pushTg(m[1]);
+  }
+
+  const mentionRegex = /(?:^|[\s(,])@([A-Za-z0-9_]{4,64})/g;
+  for (const m of rawText.matchAll(mentionRegex)) {
+    if (m[1]) pushTg(m[1]);
+  }
+
+  return {
+    webUrls: webUrls.slice(0, 3),
+    tgHandles: tgHandles.slice(0, 3),
+  };
+}
+
+function isOwnAppHost(urlString: string, pageTitle: string): boolean {
+  try {
+    const host = new URL(urlString).hostname.toLowerCase();
+    const candidates = [
+      process.env.RENDER_EXTERNAL_URL,
+      process.env.APP_URL,
+      'https://nexus-1nns.onrender.com',
+    ]
+      .filter(Boolean)
+      .map((u) => {
+        try {
+          return new URL(String(u)).hostname.toLowerCase();
+        } catch {
+          return '';
+        }
+      })
+      .filter(Boolean);
+    if (candidates.includes(host)) return true;
+  } catch {
+    // Ignore
+  }
+  return pageTitle.toUpperCase().includes('NEXUS AI MANAGER');
+}
+
+interface InspectedTarget {
+  kind: 'website' | 'telegram';
+  label: string;
+  url: string;
+  summary: string;
+  topicHint: string;
+}
+
+async function inspectExternalTargets(
+  webUrls: string[],
+  tgHandles: string[],
+  botToken?: string
+): Promise<{ targets: InspectedTarget[]; sourceLabels: string[]; imageTopicHint: string }> {
+  const webTasks = webUrls.map(async (rawUrl): Promise<InspectedTarget> => {
+    const fetched = await fetchPublicHtmlSafe(rawUrl);
+    if (!fetched) {
+      let hostLabel = rawUrl;
+      try {
+        hostLabel = new URL(rawUrl).hostname;
+      } catch {
+        // Ignore
+      }
+      return {
+        kind: 'website',
+        label: hostLabel,
+        url: rawUrl,
+        summary: `Sayt havolasi: ${rawUrl} (sahifa matnini to‘liq yuklab bo‘lmadi, manzil asosida tanishtir).`,
+        topicHint: hostLabel,
+      };
+    }
+
+    const parsed = extractVisiblePageSummary(fetched.html);
+    let hostLabel = rawUrl;
+    try {
+      hostLabel = new URL(fetched.finalUrl).hostname;
+    } catch {
+      // Ignore
+    }
+
+    const isSelfApp = isOwnAppHost(fetched.finalUrl, parsed.title);
+    const selfCapabilitiesNote = isSelfApp
+      ? 'Platforma imkoniyatlari: AI Suhbatdosh (UZ/RU/EN), Telegram kanal uchun AI Kontent va Rasm Generator, Tasdiqlash va Rejalashtirish navbati, har kuni 07:00 kanal statistikasi va PNG grafik hisobotlari, yopiq ADMIN nazorati.'
+      : '';
+
+    const parts = [
+      `Sayt URL: ${fetched.finalUrl}`,
+      parsed.title ? `Sarlavha: ${parsed.title}` : '',
+      parsed.description ? `Tavsif: ${parsed.description}` : '',
+      parsed.headings.length ? `Bo‘limlar: ${parsed.headings.join(' | ')}` : '',
+      parsed.bodySnippet ? `Sahifa matni: ${parsed.bodySnippet.slice(0, 1400)}` : '',
+      selfCapabilitiesNote,
+    ].filter(Boolean);
+
+    return {
+      kind: 'website',
+      label: hostLabel,
+      url: fetched.finalUrl,
+      summary: parts.join('\n'),
+      topicHint: parsed.title || hostLabel,
+    };
+  });
+
+  const tgTasks = tgHandles.map(async (handle): Promise<InspectedTarget> => {
+    const tmeUrl = `https://t.me/${handle}`;
+    const fetched = await fetchPublicHtmlSafe(tmeUrl);
+    let tgTitle = '';
+    let tgDesc = '';
+    let tgExtra = '';
+    let chatType = handle.toLowerCase().endsWith('bot') ? 'Telegram bot' : 'Telegram sahifa';
+
+    if (fetched) {
+      tgTitle =
+        extractTagContent(fetched.html, /<div[^>]*class=["'][^"']*tgme_page_title[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
+        extractMetaContent(fetched.html, 'property', 'og:title');
+      tgDesc =
+        extractTagContent(
+          fetched.html,
+          /<div[^>]*class=["'][^"']*tgme_page_description[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+        ) || extractMetaContent(fetched.html, 'property', 'og:description');
+      tgExtra = extractTagContent(
+        fetched.html,
+        /<div[^>]*class=["'][^"']*tgme_page_extra[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+      );
+    }
+
+    if (botToken) {
+      try {
+        const chatRes = await fetch(
+          `https://api.telegram.org/bot${botToken}/getChat?chat_id=${encodeURIComponent(`@${handle}`)}`,
+          { signal: AbortSignal.timeout(4500) }
+        );
+        const chatJson = (await chatRes.json()) as {
+          ok: boolean;
+          result?: { title?: string; description?: string; type?: string };
+        };
+        if (chatJson.ok && chatJson.result) {
+          if (!tgTitle && chatJson.result.title) tgTitle = chatJson.result.title;
+          if (!tgDesc && chatJson.result.description) tgDesc = chatJson.result.description;
+          if (chatJson.result.type) chatType = chatJson.result.type;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const isSelfBot = cachedBotUsername && handle.toLowerCase() === cachedBotUsername.toLowerCase();
+    const selfBotNote = isSelfBot
+      ? 'Bu botning real funksiyalari: AI suhbatdosh (/start, /reja), kanalga AI post va rasm tayyorlash (/post), kanalni ulash (/connect), har kuni 07:00 da kanal statistikasi va PNG grafik hisoboti (/hisobot), ichki Mini Ilova.'
+      : '';
+
+    const parts = [
+      `Telegram havola: ${tmeUrl} (@${handle})`,
+      `Turi: ${chatType}`,
+      tgTitle ? `Nomi: ${tgTitle}` : '',
+      tgExtra ? `Ma’lumot: ${tgExtra}` : '',
+      tgDesc ? `Tavsifi: ${tgDesc}` : '',
+      selfBotNote,
+    ].filter(Boolean);
+
+    return {
+      kind: 'telegram',
+      label: `@${handle}`,
+      url: tmeUrl,
+      summary: parts.join('\n'),
+      topicHint: tgTitle || `@${handle}`,
+    };
+  });
+
+  const targets = [...(await Promise.all(webTasks)), ...(await Promise.all(tgTasks))];
+  const sourceLabels = targets.map((t) => t.label);
+  const imageTopicHint = targets
+    .map((t) => t.topicHint)
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(' — ');
+
+  return { targets, sourceLabels, imageTopicHint };
+}
+
+async function generateSmartChannelPost(params: {
+  lang: BotLang;
+  preset: string;
+  topic: string;
+  sourceLinks?: string;
+  channelTitle?: string;
+  channelTopic?: string;
+  botToken?: string;
+}): Promise<{
+  reply: string;
+  provider: string;
+  analyzedSources: string[];
+  imageTopicHint: string;
+}> {
+  const combinedRaw = [params.sourceLinks || '', params.topic || ''].filter(Boolean).join('\n');
+  const { webUrls, tgHandles } = extractLinkTargets(combinedRaw);
+
+  if (webUrls.length > 0 || tgHandles.length > 0) {
+    const inspected = await inspectExternalTargets(webUrls, tgHandles, params.botToken);
+    const contextBlock = inspected.targets.map((t, i) => `--- MANBA #${i + 1} ---\n${t.summary}`).join('\n\n');
+    const userNote = params.topic
+      .replace(/https?:\/\/[^\s]+/gi, '')
+      .replace(/(?:t\.me|telegram\.me)\/[^\s]+/gi, '')
+      .replace(/@[A-Za-z0-9_]{4,}/g, '')
+      .trim();
+
+    const langLabel =
+      params.lang === 'ru' ? 'русском языке' : params.lang === 'en' ? 'English' : "o'zbek tilida";
+    const systemInstruction =
+      params.lang === 'ru'
+        ? 'Ты профессиональный редактор Telegram-канала. Изучи реальные данные сайта и/или Telegram-бота и напиши готовое, привлекательное объявление для канала на русском языке. Обязательно укажи реальные возможности из изученных данных и точные рабочие ссылки/юзернеймы. Без лишних звёздочек (**).'
+        : params.lang === 'en'
+          ? 'You are a professional Telegram channel editor. Study the extracted website and/or Telegram bot details and write a clear, engaging channel announcement post in English. Include real capabilities found and the exact clickable links/handles. Avoid raw markdown asterisks (**).'
+          : "Sen professional Telegram kanal muharriri va kopirayterisan. Berilgan sayt va/yoki Telegram bot ma'lumotlarini o'rganib, kanal obunachilari uchun tushunarli, ishonchli va chiroyli e'lon matnini yoz. O'rganilgan real imkoniyatlarni sanab o't va berilgan sayt/bot havolalarini aniq qoldir. Ortiqcha (**) yulduzcha ishlatma, 3-4 ta mos hashtag qo'sh.";
+
+    const prompt =
+      `${params.channelTitle ? `Kanal: ${params.channelTitle}\n` : ''}` +
+      `${params.channelTopic ? `Kanal yo‘nalishi: ${params.channelTopic}\n` : ''}` +
+      `Kontent turi: ${params.preset}\n` +
+      `Til: ${langLabel}\n` +
+      `${userNote ? `Qo‘shimcha izoh/mavzu: ${userNote}\n` : ''}\n` +
+      `O‘RGANILGAN SAYT VA BOT MA’LUMOTLARI:\n${contextBlock}\n\n` +
+      `Yuqoridagi real ma’lumotlar asosida Telegram kanal uchun tayyor e’lon postini yoz.`;
+
+    const result = await generateUnifiedReply(systemInstruction, prompt);
+    const topicHint =
+      [inspected.imageTopicHint, userNote].filter(Boolean).join(' — ').slice(0, 140) || 'Digital platform & Telegram bot';
+    return {
+      reply: result.reply,
+      provider: result.provider,
+      analyzedSources: inspected.sourceLabels,
+      imageTopicHint: topicHint,
+    };
+  }
+
+  const { systemInstruction, prompt } = buildTelegramPostInstructions(
+    params.lang,
+    params.preset,
+    params.topic,
+    params.channelTitle
+  );
+  const extraTopicNote = params.channelTopic ? `\nChannel focus: ${params.channelTopic}` : '';
+  const result = await generateUnifiedReply(systemInstruction, `${prompt}${extraTopicNote}`);
+  return {
+    reply: result.reply,
+    provider: result.provider,
+    analyzedSources: [],
+    imageTopicHint: params.topic,
+  };
+}
+
 function getHelpMessageText(lang: BotLang): string {
   if (lang === 'ru') {
     return (
@@ -2751,16 +3190,20 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               }
               try {
                 const activeCh = Array.from(connectedChannels.values()).filter((c) => c.connected);
-                const { systemInstruction, prompt } = buildTelegramPostInstructions(
-                  botLanguage,
-                  'professional',
-                  cmdArg,
-                  activeCh[0]?.title
-                );
-                const generated = await generateUnifiedReply(systemInstruction, prompt);
+                const generated = await generateSmartChannelPost({
+                  lang: botLanguage,
+                  preset: 'professional',
+                  topic: cmdArg,
+                  channelTitle: activeCh[0]?.title,
+                  botToken: token,
+                });
                 let topicImageDataUrl: string | null = null;
                 try {
-                  const imgRes = await generateTopicImage(cmdArg, generated.reply, 'professional');
+                  const imgRes = await generateTopicImage(
+                    generated.imageTopicHint || cmdArg,
+                    generated.reply,
+                    'professional'
+                  );
                   topicImageDataUrl = imgRes.imageDataUrl;
                 } catch {
                   // Proceed with text-only draft if image lookup unavailable
@@ -3681,28 +4124,36 @@ async function startServer() {
     const {
       preset = 'professional',
       topic = '',
+      sourceLinks = '',
       channelTitle = '',
       channelTopic = '',
       language = 'uz',
     } = req.body ?? {};
-    const cleanTopic = String(topic).trim();
-    if (!cleanTopic) {
-      res.status(400).json({ error: 'Mavzu matnini kiriting.' });
+    const cleanTopic = String(topic ?? '').trim();
+    const cleanLinks = String(sourceLinks ?? '').trim();
+    if (!cleanTopic && !cleanLinks) {
+      res.status(400).json({ error: 'Mavzu matni yoki sayt/bot havolasini kiriting.' });
       return;
     }
 
     const postLang = normalizeBotLang(language);
-    const { systemInstruction, prompt } = buildTelegramPostInstructions(
-      postLang,
-      String(preset),
-      cleanTopic,
-      channelTitle ? String(channelTitle) : undefined
-    );
-    const extraTopicNote = channelTopic ? `\nChannel focus: ${channelTopic}` : '';
-
     try {
-      const result = await generateUnifiedReply(systemInstruction, `${prompt}${extraTopicNote}`);
-      res.json({ content: result.reply, provider: result.provider, language: postLang });
+      const result = await generateSmartChannelPost({
+        lang: postLang,
+        preset: String(preset),
+        topic: cleanTopic,
+        sourceLinks: cleanLinks,
+        channelTitle: channelTitle ? String(channelTitle) : undefined,
+        channelTopic: channelTopic ? String(channelTopic) : undefined,
+        botToken: process.env.BOT_TOKEN?.trim(),
+      });
+      res.json({
+        content: result.reply,
+        provider: result.provider,
+        language: postLang,
+        analyzedSources: result.analyzedSources,
+        imageTopicHint: result.imageTopicHint,
+      });
     } catch (err) {
       const status = err instanceof GroqApiError ? err.status : 500;
       const message = err instanceof Error ? err.message : 'AI xatosi';
