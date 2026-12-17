@@ -168,34 +168,67 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [ownerActionMsg, setOwnerActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [groqReady, setGroqReady] = useState<boolean | null>(null);
 
+  const consoleStorageKey = `nexus_console_v1_${authUser.id}`;
+
+  interface SavedConsoleState {
+    topicInput?: string;
+    sourceLinksInput?: string;
+    selectedChannelId?: string;
+    drafts?: DraftPost[];
+    auditLogs?: AuditEntry[];
+    chatHistory?: ChatTurn[];
+  }
+
+  const readSavedConsole = (): SavedConsoleState => {
+    try {
+      const raw = localStorage.getItem(consoleStorageKey);
+      if (raw) return JSON.parse(raw) as SavedConsoleState;
+    } catch {
+      // Ignore storage errors
+    }
+    return {};
+  };
+
   // Content generator & approval queue
   const [preset, setPreset] = useState<string>('professional');
   const [postLang, setPostLang] = useState<AppLang>(lang);
   const [topicInput, setTopicInput] = useState<string>(
-    '2026-yilda Telegram kanallarini AI yordamida avtomatlashtirishning 3 ta amaliy foydasi'
+    () =>
+      readSavedConsole().topicInput ??
+      '2026-yilda Telegram kanallarini AI yordamida avtomatlashtirishning 3 ta amaliy foydasi'
   );
-  const [sourceLinksInput, setSourceLinksInput] = useState<string>('');
+  const [sourceLinksInput, setSourceLinksInput] = useState<string>(
+    () => readSavedConsole().sourceLinksInput ?? ''
+  );
   const [withImage, setWithImage] = useState<boolean>(true);
   const [generating, setGenerating] = useState<boolean>(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [channels, setChannels] = useState<ConnectedChannel[]>([]);
-  const [selectedChannelId, setSelectedChannelId] = useState<string>('');
+  const [selectedChannelId, setSelectedChannelId] = useState<string>(
+    () => readSavedConsole().selectedChannelId ?? ''
+  );
   const [channelInput, setChannelInput] = useState<string>('');
   const [connectingChannel, setConnectingChannel] = useState<boolean>(false);
   const [channelError, setChannelError] = useState<string | null>(null);
   const [publishingPostId, setPublishingPostId] = useState<number | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<DraftPost[]>([
-    {
-      id: 104,
-      channelTitle: t.defaultDraftChannel,
-      preset: 'professional',
-      topic: 'Telegram kanalingiz uchun yangi mavzu',
-      content: t.defaultDraftContent,
-      status: 'pending_approval',
-      includeImage: false,
-    },
-  ]);
+  const [drafts, setDrafts] = useState<DraftPost[]>(() => {
+    const saved = readSavedConsole().drafts;
+    if (Array.isArray(saved) && saved.length > 0) {
+      return saved.map((d) => ({ ...d, imageLoading: false }));
+    }
+    return [
+      {
+        id: 104,
+        channelTitle: t.defaultDraftChannel,
+        preset: 'professional',
+        topic: 'Telegram kanalingiz uchun yangi mavzu',
+        content: t.defaultDraftContent,
+        status: 'pending_approval',
+        includeImage: false,
+      },
+    ];
+  });
   const [editingPostId, setEditingPostId] = useState<number | null>(null);
   const [editText, setEditText] = useState<string>('');
   const [previewPost, setPreviewPost] = useState<DraftPost | null>(null);
@@ -207,25 +240,33 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [botLang, setBotLang] = useState<AppLang>('uz');
 
   // Audit log
-  const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([
-    {
-      id: 1,
-      time: '07:00',
-      actor: 'SYSTEM',
-      action: t.initialAuditAction,
-      status: 'success',
-    },
-  ]);
+  const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(() => {
+    const saved = readSavedConsole().auditLogs;
+    if (Array.isArray(saved) && saved.length > 0) return saved;
+    return [
+      {
+        id: 1,
+        time: '07:00',
+        actor: 'SYSTEM',
+        action: t.initialAuditAction,
+        status: 'success',
+      },
+    ];
+  });
 
   // AI Assistant & 07:00 Morning Greeting
   const [chatInput, setChatInput] = useState<string>('');
   const [chatLoading, setChatLoading] = useState<boolean>(false);
-  const [chatHistory, setChatHistory] = useState<ChatTurn[]>([
-    {
-      role: 'assistant',
-      content: t.initialAssistantGreeting,
-    },
-  ]);
+  const [chatHistory, setChatHistory] = useState<ChatTurn[]>(() => {
+    const saved = readSavedConsole().chatHistory;
+    if (Array.isArray(saved) && saved.length > 0) return saved;
+    return [
+      {
+        role: 'assistant',
+        content: t.initialAssistantGreeting,
+      },
+    ];
+  });
 
   // Voice intent simulator
   const [voicePhrase, setVoicePhrase] = useState<string>(t.initialVoicePhrase);
@@ -237,6 +278,33 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     scheduledTime?: string;
   } | null>(null);
   const [voiceLoading, setVoiceLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    const payloadWithImages: SavedConsoleState = {
+      topicInput,
+      sourceLinksInput,
+      selectedChannelId,
+      drafts: drafts.slice(0, 25).map((d) => ({ ...d, imageLoading: false })),
+      auditLogs: auditLogs.slice(0, 20),
+      chatHistory: chatHistory.slice(-40),
+    };
+    try {
+      localStorage.setItem(consoleStorageKey, JSON.stringify(payloadWithImages));
+    } catch {
+      try {
+        const compactPayload: SavedConsoleState = {
+          ...payloadWithImages,
+          drafts: payloadWithImages.drafts?.map((d) => ({
+            ...d,
+            imageDataUrl: d.imageDataUrl && d.imageDataUrl.length < 40000 ? d.imageDataUrl : null,
+          })),
+        };
+        localStorage.setItem(consoleStorageKey, JSON.stringify(compactPayload));
+      } catch {
+        // Ignore storage quota overflow
+      }
+    }
+  }, [consoleStorageKey, topicInput, sourceLinksInput, selectedChannelId, drafts, auditLogs, chatHistory]);
 
   // Sync unmodified default UI items when language changes globally
   useEffect(() => {

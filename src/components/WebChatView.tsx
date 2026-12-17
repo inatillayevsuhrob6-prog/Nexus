@@ -8,6 +8,7 @@ interface ChatTurn {
 }
 
 interface WebChatViewProps {
+  userId?: number;
   telegramUserName?: string | null;
   lang: AppLang;
   onLangChange: (lang: AppLang) => void;
@@ -17,6 +18,7 @@ interface WebChatViewProps {
 }
 
 export const WebChatView: React.FC<WebChatViewProps> = ({
+  userId,
   telegramUserName,
   lang,
   onLangChange,
@@ -24,16 +26,43 @@ export const WebChatView: React.FC<WebChatViewProps> = ({
   onAuthExpired,
   t,
 }) => {
+  const storageKey = `nexus_webchat_v1_${userId ?? 'admin'}`;
   const [providerLabel, setProviderLabel] = useState<string>('AI');
   const [input, setInput] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
-  const [hasInteracted, setHasInteracted] = useState<boolean>(false);
-  const [messages, setMessages] = useState<ChatTurn[]>([
-    {
-      role: 'assistant',
-      content: telegramUserName ? t.welcomeNamed(telegramUserName) : t.welcomeGeneric,
-    },
-  ]);
+  const [hasInteracted, setHasInteracted] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { hasInteracted?: boolean; messages?: ChatTurn[] };
+        if (parsed.hasInteracted && Array.isArray(parsed.messages) && parsed.messages.length > 0) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return false;
+  });
+  const [messages, setMessages] = useState<ChatTurn[]>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { messages?: ChatTurn[] };
+        if (Array.isArray(parsed.messages) && parsed.messages.length > 0) {
+          return parsed.messages;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [
+      {
+        role: 'assistant',
+        content: telegramUserName ? t.welcomeNamed(telegramUserName) : t.welcomeGeneric,
+      },
+    ];
+  });
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -47,6 +76,17 @@ export const WebChatView: React.FC<WebChatViewProps> = ({
       ]);
     }
   }, [lang, telegramUserName, hasInteracted, t]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({ hasInteracted, messages: messages.slice(-60) })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [storageKey, hasInteracted, messages]);
 
   useEffect(() => {
     fetch('/api/studio/provider', {

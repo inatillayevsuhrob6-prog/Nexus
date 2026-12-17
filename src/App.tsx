@@ -9,6 +9,7 @@ import { WebChatView } from './components/WebChatView';
 import { I18N, type AppLang } from './i18n';
 
 type ActiveTab = 'chat' | 'console' | 'codebase' | 'architecture';
+const SESSION_STORAGE_KEY = 'nexus_admin_session_token';
 
 interface TelegramWebAppWindow extends Window {
   Telegram?: {
@@ -66,6 +67,11 @@ export default function App() {
     const tokenToRevoke = authToken;
     setAuthToken(null);
     setAuthUser(null);
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     if (tokenToRevoke) {
       try {
         await fetch('/api/auth/logout', {
@@ -81,6 +87,11 @@ export default function App() {
   const handleAuthExpired = useCallback(() => {
     setAuthToken(null);
     setAuthUser(null);
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   }, []);
 
   useEffect(() => {
@@ -102,16 +113,42 @@ export default function App() {
     async function initAuth() {
       setAuthChecking(true);
       try {
-        const statusRes = await fetch('/api/auth/status');
+        let savedToken: string | null = null;
+        try {
+          savedToken = localStorage.getItem(SESSION_STORAGE_KEY);
+        } catch {
+          savedToken = null;
+        }
+
+        const statusRes = await fetch('/api/auth/status', {
+          headers: savedToken ? { Authorization: `Bearer ${savedToken}` } : {},
+        });
         const statusData = (await statusRes.json()) as {
+          authenticated?: boolean;
           bootstrapRequired?: boolean;
           hasBotToken?: boolean;
           botUsername?: string | null;
+          currentUser?: AuthOwnerProfile | null;
         };
         if (!active) return;
         setBootstrapRequired(Boolean(statusData.bootstrapRequired));
         setHasBotToken(Boolean(statusData.hasBotToken));
         setBotUsername(statusData.botUsername ?? null);
+
+        if (statusData.authenticated && statusData.currentUser && savedToken) {
+          setAuthToken(savedToken);
+          setAuthUser(statusData.currentUser);
+          setTelegramDeniedError(null);
+          return;
+        }
+
+        if (savedToken) {
+          try {
+            localStorage.removeItem(SESSION_STORAGE_KEY);
+          } catch {
+            // Ignore storage errors
+          }
+        }
 
         const initData = tg?.initData?.trim();
         if (initData) {
@@ -128,6 +165,11 @@ export default function App() {
           };
           if (!active) return;
           if (waRes.ok && waData.token && waData.currentUser) {
+            try {
+              localStorage.setItem(SESSION_STORAGE_KEY, waData.token);
+            } catch {
+              // Ignore storage errors
+            }
             setAuthToken(waData.token);
             setAuthUser(waData.currentUser);
             setTelegramDeniedError(null);
@@ -170,6 +212,11 @@ export default function App() {
         botUsername={botUsername}
         telegramDeniedError={telegramDeniedError}
         onAuthenticated={(token, user) => {
+          try {
+            localStorage.setItem(SESSION_STORAGE_KEY, token);
+          } catch {
+            // Ignore storage errors
+          }
           setAuthToken(token);
           setAuthUser(user);
           setTelegramDeniedError(null);
@@ -387,6 +434,7 @@ export default function App() {
 
           {activeTab === 'chat' && (
             <WebChatView
+              userId={authUser.id}
               telegramUserName={tgUserName || authUser.fullName}
               lang={lang}
               onLangChange={handleLangChange}
