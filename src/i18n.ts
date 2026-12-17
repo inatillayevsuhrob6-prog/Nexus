@@ -26,10 +26,16 @@ export interface Translations {
     toggleThemeAria: string;
     mobileNavAria: string;
     lockNow: string;
+    addOwnerBtn: string;
   };
   lock: {
     title: string;
     subtitle: string;
+    accessDeniedTitle: string;
+    accessDeniedSubtitle: string;
+    accessDeniedBadge: string;
+    ownerLoginToggle: string;
+    backToLocked: string;
     checkingTelegram: string;
     telegramDeniedTitle: string;
     bootstrapTitle: string;
@@ -46,8 +52,12 @@ export interface Translations {
     verifying: string;
     changeIdBtn: string;
     waitingTelegramConfirm: string;
-    openBotLink: string;
     strangerNote: string;
+    becomeAdminTitle: string;
+    becomeAdminPrice: string;
+    becomeAdminPhoneLabel: string;
+    becomeAdminIncludesTitle: string;
+    becomeAdminFeatures: string[];
   };
   chat: {
     title: string;
@@ -197,7 +207,7 @@ export const I18N: Record<AppLang, Translations> = {
       console: 'Interaktiv Studio',
       consoleShort: 'Studio',
       consoleTitle: 'NEXUS AI MANAGER Konsoli',
-      consoleSubtitle: '2-OWNER nazorati · Majburiy tasdiqlash · Ovozli buyruq tahlili',
+      consoleSubtitle: '2-ADMIN nazorati · Majburiy tasdiqlash · Ovozli buyruq tahlili',
       codebase: 'Kodlar Bazasi',
       codebaseShort: 'Kodlar',
       codebaseTitle: 'To‘liq Python 3.12 Loyiha Fayllari',
@@ -214,32 +224,48 @@ export const I18N: Record<AppLang, Translations> = {
       toggleThemeAria: 'Mavzuni almashtirish',
       mobileNavAria: 'Mobil navigatsiya',
       lockNow: 'Ekran qulfi',
+      addOwnerBtn: 'Admin qo‘shish',
     },
     lock: {
-      title: 'Kirish qulflangan · Faqat OWNER',
-      subtitle:
-        'Sayt va bot begona foydalanuvchilar uchun mutlaqo ishlamaydi. Kirish uchun tasdiqlangan OWNER Telegram ID ingizni kiriting.',
+      title: 'ADMIN tasdiqlash',
+      subtitle: 'Faqat tizimda belgilangan ADMIN Telegram ID orqali kiriladi.',
+      accessDeniedTitle: 'Kirish huquqiga ega emassiz',
+      accessDeniedSubtitle:
+        'Ushbu sayt va Telegram bot begonalar uchun mutlaqo yopilgan. Kirish faqat tasdiqlangan ADMIN larga ruxsat etilgan.',
+      accessDeniedBadge: 'Ruxsat yo‘q · Yopiq tizim',
+      ownerLoginToggle: 'ADMIN kirishi',
+      backToLocked: 'Orqaga',
       checkingTelegram: 'Telegram profili tekshirilmoqda...',
-      telegramDeniedTitle: 'Kirish taqiqlangan (Begona)',
-      bootstrapTitle: 'Birinchi OWNER ni ro‘yxatdan o‘tkazish',
+      telegramDeniedTitle: 'Kirish huquqiga ega emassiz',
+      bootstrapTitle: 'Birinchi ADMIN ni ro‘yxatdan o‘tkazish',
       bootstrapDesc:
-        'Hozircha birorta OWNER ID kiritilmagan. Birinchi asosiy OWNER Telegram ID ni kiriting:',
-      bootstrapBtn: 'Asosiy OWNER sifatida kirish',
-      idLabel: 'Tasdiqlangan OWNER Telegram ID:',
-      idPlaceholder: 'Masalan: 8317982282',
-      requestCodeBtn: 'Telegram orqali kirish kodi olish',
+        'Hozircha birorta ADMIN ID kiritilmagan. Birinchi asosiy ADMIN Telegram ID ni kiriting:',
+      bootstrapBtn: 'Asosiy ADMIN sifatida kirish',
+      idLabel: 'ADMIN Telegram ID:',
+      idPlaceholder: 'Telegram ID kiriting',
+      requestCodeBtn: 'Telegram orqali tasdiqlash',
       sendingCode: 'Yuborilmoqda...',
       codeSentHint: (botUsername) =>
         `Telegram bot${botUsername ? ` (@${botUsername})` : ''} orqali sizga 6 xonali kod va “✅ Kirishni tasdiqlash” tugmasi yuborildi.`,
       codeLabel: '6 xonali tasdiqlash kodi:',
-      codePlaceholder: '123456',
+      codePlaceholder: '••••••',
       verifyCodeBtn: 'Tasdiqlash va kirish',
       verifying: 'Tekshirilmoqda...',
       changeIdBtn: 'Boshqa ID kiritish',
       waitingTelegramConfirm: 'Telegramda ✅ tasdiqlashingiz yoki kod kiritishingiz kutilmoqda...',
-      openBotLink: 'Telegram botni ochish',
       strangerNote:
-        'Begona foydalanuvchilar sayt va botdan foydalana olmaydi. Faqat mavjud OWNER “Owner qo‘shish” bo‘limidan sizning ID ingizni qo‘shsa kirish ochiladi.',
+        'Begona foydalanuvchilar tizimga kira olmaydi.',
+      becomeAdminTitle: 'Admin bo‘lish va kirish huquqini olish',
+      becomeAdminPrice: 'Admin huquqi: 100 000 so‘m',
+      becomeAdminPhoneLabel: 'To‘lov va ulanish uchun telefon qiling:',
+      becomeAdminIncludesTitle: '100 000 so‘m ichiga nimalar kiradi:',
+      becomeAdminFeatures: [
+        'AI Suhbatdosh — O‘zbek, rus va ingliz tillarida shaxsiy yordamchi (sayt va Telegram botda)',
+        'AI Kontent Generator va Rasmlar — kanalingiz mavzusiga mos tayyor postlar va rasmlar yaratish',
+        'Kanalni Avtomatik Boshqarish — postlarni tahrirlash, vaqt belgilash va bir tugmada joylash',
+        'Har kuni soat 07:00 Hisobot va PNG Grafik — obunachilar statistikasi va tonggi xabarnoma',
+        'Sayt va Telegram Mini Ilovaga To‘liq Kirish — ID ingiz tasdiqlangan ADMIN ro‘yxatiga qo‘shiladi',
+      ],
     },
     chat: {
       title: 'NEXUS AI Suhbatdosh',
@@ -276,10 +302,10 @@ export const I18N: Record<AppLang, Translations> = {
       detecting: 'Aniqlanmoqda...',
       detectHint: 'Telegram ID kiriting — profil rasmi va ma’lumotlari avtomatik chiqadi',
       secretsHint: 'OWNER_ID_1 va OWNER_ID_2 ni Settings → Secrets da kiriting',
-      ownersTitle: 'Owner qo‘shish va tasdiqlangan OWNER lar',
+      ownersTitle: 'Admin qo‘shish va tasdiqlangan ADMIN lar',
       ownersDesc: 'Faqat shu ro‘yxatdagi Telegram ID egalari sayt va botga kira oladi. Begonalar uchun ekran ham, bot ham qulf.',
-      addOwnerPlaceholder: 'Yangi OWNER Telegram ID (masalan: 123456789)',
-      addOwnerBtn: 'Owner qo‘shish',
+      addOwnerPlaceholder: 'Yangi ADMIN Telegram ID (masalan: 123456789)',
+      addOwnerBtn: 'Admin qo‘shish',
       addingOwner: 'Qo‘shilmoqda...',
       removeOwnerBtn: 'O‘chirish',
       envBadge: 'Asosiy (.env)',
@@ -337,7 +363,7 @@ export const I18N: Record<AppLang, Translations> = {
       cancelBtn: 'BEKOR QILISH',
       scheduleBtn: 'VAQT BELGILASH',
       previewBtn: 'PREVIEW',
-      raceTestBtn: '2-Owner Race Test',
+      raceTestBtn: '2-Admin Race Test',
       voiceTitle: 'Ovozli Boshqaruv Buyruq Analizatori',
       voiceSubtitle: 'STT + Intent Confirmation',
       voiceAnalyzeBtn: 'Buyruqni tahlil qilish',
@@ -355,12 +381,12 @@ export const I18N: Record<AppLang, Translations> = {
       assistantPlaceholder: 'Suhbatdoshga xabar yozing...',
       dailyCardTitle: 'Har kuni 07:00 (Toshkent) — Salomlashuv, Statistika va Grafik',
       dailyCardDesc:
-        'Har kuni soat 07:00 da bot ikkala egaga tonggi salomlashuv, hol-ahvol so‘rovi hamda ulangan kanal statistikasi va grafik PNG rasmini yuboradi.',
+        'Har kuni soat 07:00 da bot ikkala adminga tonggi salomlashuv, hol-ahvol so‘rovi hamda ulangan kanal statistikasi va grafik PNG rasmini yuboradi.',
       reportLanguageLabel: 'Hisobot va Bot tili:',
       dailyCardBtn: '07:00 Hisobot & Grafikni hozir yuborish',
       dailyCardSending: 'Yuborilmoqda...',
       skippedOwnersNote: (ids) =>
-        `ID ${ids.join(', ')} hali Telegram botga /start bosmagan. Ikkala egaga ham borishi uchun o‘sha profil botda bir marta /start bossin.`,
+        `ID ${ids.join(', ')} hali Telegram botga /start bosmagan. Ikkala adminga ham borishi uchun o‘sha profil botda bir marta /start bossin.`,
       analyticsTitle: 'Telegram Bot API Statistika Shaffofligi',
       analyticsDesc:
         'Bot API obunachilar soni va bot orqali chiqarilgan postlar sonini aniq oladi. Post ko‘rishlari (views) va forwards Bot API tomonidan berilmagani sababli, tizim ularni sun’iy ko‘rsatmaydi va hisobotda aniq izohlaydi.',
@@ -375,7 +401,7 @@ export const I18N: Record<AppLang, Translations> = {
       defaultDraftChannel: 'Kanal posti',
       defaultDraftContent:
         '<b>Bugungi foydali tavsiya</b>\n\nKanalingiz uchun yangi mavzu kiriting va AI tayyorlagan matnni tasdiqlab to‘g‘ridan-to‘g‘ri Telegram kanalingizga joylang.',
-      initialAuditAction: 'Ertalabki salomlashish OWNER #1 va OWNER #2 ga yuborildi',
+      initialAuditAction: 'Ertalabki salomlashish ADMIN #1 va ADMIN #2 ga yuborildi',
       initialAssistantGreeting:
         '☀️ XAYRLI TONG! Bugungi kuningiz omadli va barakali o‘tsin!\n😊 Kayfiyatingiz qanday? 📋 Bugungi rejalaringiz bormi?',
       initialVoicePhrase: 'Bugun soat 18:00 ga yangi post tayyorla.',
@@ -389,8 +415,8 @@ export const I18N: Record<AppLang, Translations> = {
       copied: 'Nusxalandi',
     },
     architecture: {
-      setupTitle: 'Bot Token va 2 ta OWNER ni Sozlash (Settings → Secrets / .env)',
-      activeBotNote: (n) => `Telegram bot faol (${n} ta OWNER ulangan).`,
+      setupTitle: 'Bot Token va 2 ta ADMIN ni Sozlash (Settings → Secrets / .env)',
+      activeBotNote: (n) => `Telegram bot faol (${n} ta ADMIN ulangan).`,
       inactiveBotNote:
         'AI Studio dagi Settings → Secrets bo‘limiga BOT_TOKEN, OWNER_ID_1, OWNER_ID_2 va GROQ_API_KEY kiriting — bot shu serverdan ham darhol ishga tushadi.',
       viewEnvBtn: '.env.example faylini ko‘rish',
@@ -410,7 +436,7 @@ export const I18N: Record<AppLang, Translations> = {
       console: 'Интерактив Студия',
       consoleShort: 'Студия',
       consoleTitle: 'Консоль управления NEXUS AI MANAGER',
-      consoleSubtitle: 'Контроль 2 владельцев · Обязательное подтверждение · Голосовые команды',
+      consoleSubtitle: 'Контроль 2 админов · Обязательное подтверждение · Голосовые команды',
       codebase: 'База кода',
       codebaseShort: 'Код',
       codebaseTitle: 'Полный исходный код Python 3.12',
@@ -427,32 +453,48 @@ export const I18N: Record<AppLang, Translations> = {
       toggleThemeAria: 'Переключить тему',
       mobileNavAria: 'Мобильная навигация',
       lockNow: 'Заблокировать',
+      addOwnerBtn: 'Добавить ADMIN',
     },
     lock: {
-      title: 'Экран заблокирован · Только OWNER',
-      subtitle:
-        'Сайт и бот полностью отключены для посторонних. Для входа введите подтверждённый Telegram ID владельца.',
+      title: 'Вход только для ADMIN',
+      subtitle: 'Вход разрешён только по Telegram ID, указанному как ADMIN.',
+      accessDeniedTitle: 'У вас нет прав доступа',
+      accessDeniedSubtitle:
+        'Этот сайт и Telegram-бот полностью закрыты для посторонних. Доступ разрешён только подтверждённым ADMIN.',
+      accessDeniedBadge: 'Доступ запрещён · Закрытая система',
+      ownerLoginToggle: 'Вход для ADMIN',
+      backToLocked: 'Назад',
       checkingTelegram: 'Проверка профиля Telegram...',
-      telegramDeniedTitle: 'Доступ запрещён',
-      bootstrapTitle: 'Регистрация первого OWNER',
+      telegramDeniedTitle: 'У вас нет прав доступа',
+      bootstrapTitle: 'Регистрация первого ADMIN',
       bootstrapDesc:
-        'В системе пока нет OWNER ID. Укажите Telegram ID первого владельца:',
-      bootstrapBtn: 'Войти как главный OWNER',
-      idLabel: 'Telegram ID владельца (OWNER):',
-      idPlaceholder: 'Например: 8317982282',
-      requestCodeBtn: 'Получить код через Telegram',
+        'В системе пока нет ADMIN ID. Укажите Telegram ID первого администратора:',
+      bootstrapBtn: 'Войти как главный ADMIN',
+      idLabel: 'ADMIN Telegram ID:',
+      idPlaceholder: 'Введите Telegram ID',
+      requestCodeBtn: 'Подтвердить через Telegram',
       sendingCode: 'Отправка...',
       codeSentHint: (botUsername) =>
         `Через Telegram-бот${botUsername ? ` (@${botUsername})` : ''} отправлен 6-значный код и кнопка «✅ Подтвердить вход».`,
       codeLabel: '6-значный код подтверждения:',
-      codePlaceholder: '123456',
+      codePlaceholder: '••••••',
       verifyCodeBtn: 'Подтвердить и войти',
       verifying: 'Проверка...',
       changeIdBtn: 'Ввести другой ID',
       waitingTelegramConfirm: 'Ожидание подтверждения в Telegram или ввода кода...',
-      openBotLink: 'Открыть Telegram-бота',
       strangerNote:
-        'Посторонние не могут пользоваться сайтом и ботом. Доступ возможен только после добавления вашего ID действующим OWNER в разделе «Owner qo‘shish».',
+        'Посторонние пользователи не могут войти в систему.',
+      becomeAdminTitle: 'Как стать ADMIN и получить доступ',
+      becomeAdminPrice: 'Стоимость прав ADMIN: 100 000 сум',
+      becomeAdminPhoneLabel: 'Для оплаты и подключения звоните:',
+      becomeAdminIncludesTitle: 'Что входит в 100 000 сум:',
+      becomeAdminFeatures: [
+        'ИИ Собеседник — персональный ассистент на узбекском, русском и английском (на сайте и в боте)',
+        'Генератор постов и ИИ-картинок — готовый контент и изображения по теме вашего канала',
+        'Управление каналом — редактирование, отложенная публикация и отправка в один клик',
+        'Ежедневный отчёт и PNG-график в 07:00 — статистика подписчиков и утреннее приветствие',
+        'Полный доступ к сайту и Telegram Mini App — ваш ID добавляется в список ADMIN',
+      ],
     },
     chat: {
       title: 'NEXUS ИИ Собеседник',
@@ -489,10 +531,10 @@ export const I18N: Record<AppLang, Translations> = {
       detecting: 'Определение...',
       detectHint: 'Введите Telegram ID — фото и данные профиля загрузятся автоматически',
       secretsHint: 'Укажите OWNER_ID_1 и OWNER_ID_2 в Settings → Secrets',
-      ownersTitle: 'Добавить OWNER и список владельцев',
+      ownersTitle: 'Добавить ADMIN и список админов',
       ownersDesc: 'Только пользователи из этого списка имеют доступ к сайту и боту. Для посторонних всё заблокировано.',
-      addOwnerPlaceholder: 'Новый Telegram ID владельца (например: 123456789)',
-      addOwnerBtn: 'Добавить OWNER',
+      addOwnerPlaceholder: 'Новый Telegram ID админа (например: 123456789)',
+      addOwnerBtn: 'Добавить ADMIN',
       addingOwner: 'Добавление...',
       removeOwnerBtn: 'Удалить',
       envBadge: 'Основной (.env)',
@@ -550,7 +592,7 @@ export const I18N: Record<AppLang, Translations> = {
       cancelBtn: 'ОТМЕНИТЬ',
       scheduleBtn: 'ЗАПЛАНИРОВАТЬ',
       previewBtn: 'ПРЕВЬЮ',
-      raceTestBtn: 'Тест гонки 2 владельцев',
+      raceTestBtn: 'Тест гонки 2 админов',
       voiceTitle: 'Анализатор голосовых команд',
       voiceSubtitle: 'STT + Подтверждение действия',
       voiceAnalyzeBtn: 'Анализировать команду',
@@ -568,7 +610,7 @@ export const I18N: Record<AppLang, Translations> = {
       assistantPlaceholder: 'Напишите собеседнику...',
       dailyCardTitle: 'Ежедневно в 07:00 (Ташкент) — Приветствие, Статистика и График',
       dailyCardDesc:
-        'Каждый день в 07:00 бот отправляет обоим владельцам утреннее приветствие, опрос самочувствия, а также статистику каналов с PNG-графиком.',
+        'Каждый день в 07:00 бот отправляет обоим админам утреннее приветствие, опрос самочувствия, а также статистику каналов с PNG-графиком.',
       reportLanguageLabel: 'Язык отчётов и бота:',
       dailyCardBtn: 'Отправить отчёт и график сейчас',
       dailyCardSending: 'Отправка...',
@@ -588,7 +630,7 @@ export const I18N: Record<AppLang, Translations> = {
       defaultDraftChannel: 'Пост канала',
       defaultDraftContent:
         '<b>Полезная рекомендация дня</b>\n\nВведите тему поста и нажмите «Создать с ИИ», затем подтвердите публикацию в ваш Telegram-канал.',
-      initialAuditAction: 'Утреннее приветствие отправлено OWNER #1 и OWNER #2',
+      initialAuditAction: 'Утреннее приветствие отправлено ADMIN #1 и ADMIN #2',
       initialAssistantGreeting:
         '☀️ ДОБРОЕ УТРО! Пусть сегодняшний день будет удачным и продуктивным!\n😊 Как ваше настроение? 📋 Есть планы на сегодня?',
       initialVoicePhrase: 'Подготовь новый пост на сегодня на 18:00.',
@@ -602,8 +644,8 @@ export const I18N: Record<AppLang, Translations> = {
       copied: 'Скопировано',
     },
     architecture: {
-      setupTitle: 'Настройка Bot Token и 2 владельцев (Settings → Secrets / .env)',
-      activeBotNote: (n) => `Telegram-бот активен (подключено владельцев: ${n}).`,
+      setupTitle: 'Настройка Bot Token и 2 админов (Settings → Secrets / .env)',
+      activeBotNote: (n) => `Telegram-бот активен (подключено админов: ${n}).`,
       inactiveBotNote:
         'Укажите BOT_TOKEN, OWNER_ID_1, OWNER_ID_2 и GROQ_API_KEY в Settings → Secrets — бот сразу запустится с этого сервера.',
       viewEnvBtn: 'Открыть .env.example',
@@ -623,7 +665,7 @@ export const I18N: Record<AppLang, Translations> = {
       console: 'Interactive Studio',
       consoleShort: 'Studio',
       consoleTitle: 'NEXUS AI MANAGER Console',
-      consoleSubtitle: '2-OWNER access control · Mandatory approval · Voice intent parser',
+      consoleSubtitle: '2-ADMIN access control · Mandatory approval · Voice intent parser',
       codebase: 'Codebase',
       codebaseShort: 'Code',
       codebaseTitle: 'Complete Python 3.12 Project Files',
@@ -640,32 +682,48 @@ export const I18N: Record<AppLang, Translations> = {
       toggleThemeAria: 'Toggle theme',
       mobileNavAria: 'Mobile navigation',
       lockNow: 'Lock Screen',
+      addOwnerBtn: 'Add ADMIN',
     },
     lock: {
-      title: 'Access Locked · OWNER Only',
-      subtitle:
-        'Both the website and Telegram bot are completely disabled for strangers. Sign in with an authorized OWNER Telegram ID.',
+      title: 'ADMIN Verification',
+      subtitle: 'Access is granted only to configured ADMIN Telegram IDs.',
+      accessDeniedTitle: 'You Do Not Have Access',
+      accessDeniedSubtitle:
+        'Both the website and Telegram bot are locked for unauthorized visitors. Only verified ADMINs may enter.',
+      accessDeniedBadge: 'Access Denied · Restricted',
+      ownerLoginToggle: 'ADMIN Sign-in',
+      backToLocked: 'Back',
       checkingTelegram: 'Verifying Telegram profile...',
-      telegramDeniedTitle: 'Access Denied',
-      bootstrapTitle: 'Register First OWNER',
+      telegramDeniedTitle: 'You Do Not Have Access',
+      bootstrapTitle: 'Register First ADMIN',
       bootstrapDesc:
-        'No OWNER ID is configured yet. Enter the primary OWNER Telegram ID:',
-      bootstrapBtn: 'Enter as Primary OWNER',
-      idLabel: 'Authorized OWNER Telegram ID:',
-      idPlaceholder: 'Example: 8317982282',
-      requestCodeBtn: 'Send Login Code via Telegram',
+        'No ADMIN ID is configured yet. Enter the primary ADMIN Telegram ID:',
+      bootstrapBtn: 'Enter as Primary ADMIN',
+      idLabel: 'ADMIN Telegram ID:',
+      idPlaceholder: 'Enter Telegram ID',
+      requestCodeBtn: 'Verify via Telegram',
       sendingCode: 'Sending...',
       codeSentHint: (botUsername) =>
         `A 6-digit code and a “✅ Confirm Login” button were sent via Telegram bot${botUsername ? ` (@${botUsername})` : ''}.`,
       codeLabel: '6-digit verification code:',
-      codePlaceholder: '123456',
+      codePlaceholder: '••••••',
       verifyCodeBtn: 'Verify & Unlock',
       verifying: 'Verifying...',
       changeIdBtn: 'Use another ID',
       waitingTelegramConfirm: 'Waiting for code entry or ✅ approval in Telegram...',
-      openBotLink: 'Open Telegram Bot',
       strangerNote:
-        'Strangers cannot access the site or bot. An existing OWNER must add your Telegram ID in the “Add OWNER” panel first.',
+        'Unauthorized users cannot access this system.',
+      becomeAdminTitle: 'Become an ADMIN & Get Access',
+      becomeAdminPrice: 'Admin access fee: 100,000 UZS',
+      becomeAdminPhoneLabel: 'Call for payment & activation:',
+      becomeAdminIncludesTitle: 'What is included in 100,000 UZS:',
+      becomeAdminFeatures: [
+        'AI Assistant — personal assistant in Uzbek, Russian, and English (web & Telegram bot)',
+        'AI Post & Image Generator — topic-matched channel posts and visuals created automatically',
+        'Channel Publishing & Scheduling — edit, schedule, and publish directly to your Telegram channel',
+        'Daily 07:00 Report & PNG Chart — subscriber stats and morning briefing in Telegram',
+        'Full Web Console & Mini App Access — your Telegram ID is activated as an authorized ADMIN',
+      ],
     },
     chat: {
       title: 'NEXUS AI Assistant',
@@ -702,10 +760,10 @@ export const I18N: Record<AppLang, Translations> = {
       detecting: 'Detecting...',
       detectHint: 'Enter a Telegram ID to automatically load avatar and profile details',
       secretsHint: 'Set OWNER_ID_1 and OWNER_ID_2 in Settings → Secrets',
-      ownersTitle: 'Add OWNER & Authorized Owners',
+      ownersTitle: 'Add ADMIN & Authorized Admins',
       ownersDesc: 'Only Telegram IDs listed here can access the site or bot. Strangers remain locked out everywhere.',
-      addOwnerPlaceholder: 'New OWNER Telegram ID (e.g. 123456789)',
-      addOwnerBtn: 'Add OWNER',
+      addOwnerPlaceholder: 'New ADMIN Telegram ID (e.g. 123456789)',
+      addOwnerBtn: 'Add ADMIN',
       addingOwner: 'Adding...',
       removeOwnerBtn: 'Remove',
       envBadge: 'Core (.env)',
@@ -763,7 +821,7 @@ export const I18N: Record<AppLang, Translations> = {
       cancelBtn: 'CANCEL',
       scheduleBtn: 'SCHEDULE',
       previewBtn: 'PREVIEW',
-      raceTestBtn: '2-Owner Race Test',
+      raceTestBtn: '2-Admin Race Test',
       voiceTitle: 'Voice Command Intent Parser',
       voiceSubtitle: 'STT + Intent Confirmation',
       voiceAnalyzeBtn: 'Analyze command',
@@ -781,12 +839,12 @@ export const I18N: Record<AppLang, Translations> = {
       assistantPlaceholder: 'Message assistant...',
       dailyCardTitle: 'Daily 07:00 (Tashkent) — Greeting, Stats & Chart',
       dailyCardDesc:
-        'Every day at 07:00 Tashkent time, the bot sends both owners a morning greeting, mood check-in, and connected channel stats with a PNG chart.',
+        'Every day at 07:00 Tashkent time, the bot sends both admins a morning greeting, mood check-in, and connected channel stats with a PNG chart.',
       reportLanguageLabel: 'Report & Bot language:',
       dailyCardBtn: 'Send 07:00 Report & Chart Now',
       dailyCardSending: 'Sending...',
       skippedOwnersNote: (ids) =>
-        `ID ${ids.join(', ')} hasn’t pressed /start in the Telegram bot yet. Open the bot from that account and press /start once so both owners receive graphics & reports.`,
+        `ID ${ids.join(', ')} hasn’t pressed /start in the Telegram bot yet. Open the bot from that account and press /start once so both admins receive graphics & reports.`,
       analyticsTitle: 'Telegram Bot API Stats Transparency',
       analyticsDesc:
         'Telegram Bot API provides exact subscriber counts and bot-published post counts. Views and forwards are not exposed by Bot API, so no fake numbers are shown.',
@@ -801,7 +859,7 @@ export const I18N: Record<AppLang, Translations> = {
       defaultDraftChannel: 'Channel post',
       defaultDraftContent:
         '<b>Daily tip</b>\n\nEnter a topic above to generate a new post and publish it directly to your Telegram channel.',
-      initialAuditAction: 'Morning greeting delivered to OWNER #1 and OWNER #2',
+      initialAuditAction: 'Morning greeting delivered to ADMIN #1 and ADMIN #2',
       initialAssistantGreeting:
         '☀️ GOOD MORNING! Wishing you a productive and joyful day ahead!\n😊 How are you feeling? 📋 Any plans for today?',
       initialVoicePhrase: 'Prepare a new post for today at 18:00.',
@@ -815,8 +873,8 @@ export const I18N: Record<AppLang, Translations> = {
       copied: 'Copied',
     },
     architecture: {
-      setupTitle: 'Bot Token & 2 Owners Setup (Settings → Secrets / .env)',
-      activeBotNote: (n) => `Telegram bot active (${n} owners configured).`,
+      setupTitle: 'Bot Token & 2 Admins Setup (Settings → Secrets / .env)',
+      activeBotNote: (n) => `Telegram bot active (${n} admins configured).`,
       inactiveBotNote:
         'Add BOT_TOKEN, OWNER_ID_1, OWNER_ID_2, and GROQ_API_KEY under Settings → Secrets to run the bot directly from this server.',
       viewEnvBtn: 'View .env.example',

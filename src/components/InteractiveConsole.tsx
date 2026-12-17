@@ -144,6 +144,7 @@ interface InteractiveConsoleProps {
   authToken: string;
   authUser: AuthOwnerProfile;
   onAuthExpired: () => void;
+  ownersVersion?: number;
   t: Translations['console'];
 }
 
@@ -153,6 +154,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   authToken,
   authUser,
   onAuthExpired,
+  ownersVersion = 0,
   t,
 }) => {
   const actor: ActorRole = authUser.role === 'stranger' ? 'owner1' : authUser.role;
@@ -270,7 +272,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     setPostLang(lang);
   }, [lang, t]);
 
-  const actorLabel = `${'OWNER #1'} · ${authUser.fullName || 'OK'}${
+  const actorLabel = `${'ADMIN #1'} · ${authUser.fullName || 'OK'}${
     authUser.username ? ` (@${authUser.username})` : ''
   } · ID ${authUser.id}`;
 
@@ -327,8 +329,8 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       if (Array.isArray(data.owners)) setOwnersList(data.owners);
       setNewOwnerIdInput('');
       const namePart = data.owner?.fullName || `ID ${numericId}`;
-      setOwnerActionMsg({ type: 'ok', text: `✓ ${namePart} OWNER sifatida qo‘shildi` });
-      pushAudit(`+ OWNER: ${namePart} (${numericId})`);
+      setOwnerActionMsg({ type: 'ok', text: `✓ ${namePart} ADMIN sifatida qo‘shildi` });
+      pushAudit(`+ ADMIN: ${namePart} (${numericId})`);
     } catch (err) {
       setOwnerActionMsg({ type: 'err', text: err instanceof Error ? err.message : 'Error' });
     } finally {
@@ -346,7 +348,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       const data = await parseApiJson<{ owners?: DetectedOwnerProfile[] }>(res);
       if (!res.ok) throw new Error(data.error || 'Error');
       if (Array.isArray(data.owners)) setOwnersList(data.owners);
-      pushAudit(`- OWNER: ID ${targetId}`);
+      pushAudit(`- ADMIN: ID ${targetId}`);
     } catch (err) {
       setOwnerActionMsg({ type: 'err', text: err instanceof Error ? err.message : 'Error' });
     } finally {
@@ -435,6 +437,18 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       })
       .catch(() => {});
   }, [authFetch]);
+
+  useEffect(() => {
+    if (!ownersVersion) return;
+    authFetch('/api/studio/owners')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.owners)) {
+          setOwnersList(data.owners);
+        }
+      })
+      .catch(() => {});
+  }, [authFetch, ownersVersion]);
 
   const guardOwner = (): boolean => {
     return authUser.authorized;
@@ -595,11 +609,11 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     setDrafts((prev) =>
       prev.map((d) => {
         if (d.id !== postId || d.status !== 'pending_approval') return d;
-        return { ...d, status: 'published', approvedBy: 'OWNER #1 (Lock)' };
+        return { ...d, status: 'published', approvedBy: 'ADMIN #1 (Lock)' };
       })
     );
-    pushAudit(`Post #${postId}: OWNER #1 (atomic lock)`);
-    pushAudit(`Post #${postId}: OWNER #2 (${t.auditDenied})`, 'denied');
+    pushAudit(`Post #${postId}: ADMIN #1 (atomic lock)`);
+    pushAudit(`Post #${postId}: ADMIN #2 (${t.auditDenied})`, 'denied');
   };
 
   const handleCancelPost = (postId: number) => {
@@ -734,14 +748,14 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <ProfileAvatar
               profile={authUser}
-              fallbackLabel="O"
+              fallbackLabel="A"
               authToken={authToken}
               size="md"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded">
-                  OWNER #1
+                  ADMIN #1
                 </span>
                 <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                   {authUser.fullName || (authUser.username ? `@${authUser.username}` : `ID ${authUser.id}`)}
@@ -802,7 +816,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                 <div className="flex items-center gap-2 min-w-0">
                   <ProfileAvatar
                     profile={owner}
-                    fallbackLabel="O"
+                    fallbackLabel="A"
                     authToken={authToken}
                     size="sm"
                   />
@@ -1485,7 +1499,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                     if (!res.ok) throw new Error(data.error || 'Error');
                     const skipped = Array.isArray(data.skippedOwnerIds) ? data.skippedOwnerIds : [];
                     setDailySkippedOwners(skipped);
-                    const msg = `✓ ${data.ownersNotified ?? 0} OWNER · ${data.channelsReported ?? 0} ch (${(data.language ?? botLang).toUpperCase()})`;
+                    const msg = `✓ ${data.ownersNotified ?? 0} ADMIN · ${data.channelsReported ?? 0} ch (${(data.language ?? botLang).toUpperCase()})`;
                     setDailyReportStatus(msg);
                     pushAudit(msg);
                   } catch (err) {

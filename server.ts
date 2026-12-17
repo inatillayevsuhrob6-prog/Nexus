@@ -1344,7 +1344,7 @@ function requireOwnerAuth(req: AuthenticatedRequest, res: Response, next: NextFu
   const session = getValidSessionFromRequest(req);
   if (!session) {
     res.status(401).json({
-      error: 'Kirish qulflangan: avval tasdiqlangan OWNER sifatida tizimga kiring.',
+      error: 'Kirish qulflangan: avval tasdiqlangan ADMIN sifatida tizimga kiring.',
       locked: true,
     });
     return;
@@ -2325,7 +2325,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               if (!allowedOwners.has(cb.from.id)) {
                 await tgCall('answerCallbackQuery', {
                   callback_query_id: cb.id,
-                  text: '⛔ Kirish taqiqlangan! Bot faqat OWNER uchun.',
+                  text: '⛔ Kirish taqiqlangan! Bot faqat ADMIN uchun.',
                   show_alert: true,
                 });
                 continue;
@@ -2563,10 +2563,17 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
                   text:
-                    '🔒 <b>Kirish qulflangan!</b>\n' +
-                    'NEXUS AI MANAGER boti begona foydalanuvchilar uchun ishlamaydi.\n\n' +
-                    `🆔 Sizning Telegram ID: <code>${userId}</code>\n` +
-                    'Faqat tasdiqlangan OWNER saytdagi <b>“Owner qo‘shish”</b> bo‘limidan sizga ruxsat bersagina bot va sayt ochiladi.',
+                    '⛔ <b>Kirish huquqiga ega emassiz!</b>\n' +
+                    'NEXUS AI MANAGER sayti va boti faqat tasdiqlangan ADMIN lar uchun ishlaydi.\n\n' +
+                    `🆔 Sizning Telegram ID: <code>${userId}</code>\n\n` +
+                    '💳 <b>Admin huquqi narxi:</b> 100 000 so‘m\n' +
+                    '📞 <b>To‘lov va admin bo‘lish uchun qo‘ng‘iroq qiling:</b> +998 91 070 73 38\n\n' +
+                    '📦 <b>100 000 so‘m ichiga nimalar kiradi:</b>\n' +
+                    '• AI Suhbatdosh (o‘zbek, rus, ingliz tillarida shaxsiy yordamchi)\n' +
+                    '• Telegram kanalingiz uchun AI post va mavzuga mos rasmlar yaratish\n' +
+                    '• Kanalga avtomatik rejalashtirish va bir tugmada joylash\n' +
+                    '• Har kuni soat 07:00 da kanal statistikasi, PNG grafik va hisobot\n' +
+                    '• Sayt va Telegram Mini Ilovaga to‘liq ADMIN kirish huquqi',
                   parse_mode: 'HTML',
                 });
               }
@@ -2832,7 +2839,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
             }
 
             if (cmdName === '/start' || text === '🏠 BOSH MENYU') {
-              const ownerLabel = 'OWNER #1';
+              const ownerLabel = 'ADMIN #1';
               const profileLine = senderName
                 ? `${ownerLabel} · ${senderName}${msg.from.username ? ` (@${msg.from.username})` : ''}`
                 : ownerLabel;
@@ -2841,18 +2848,18 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                   ? '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
                     `👑 <b>${profileLine}</b>\n` +
                     '💬 Общайтесь со мной прямо здесь или откройте сайт кнопкой ниже!\n\n' +
-                    '☀️ Каждый день в <b>07:00</b> (Ташкент) бот отправляет обоим владельцам приветствие, статистику и PNG-график.\n' +
+                    '☀️ Каждый день в <b>07:00</b> (Ташкент) бот отправляет обоим админам приветствие, статистику и PNG-график.\n' +
                     '⌨️ Введите <code>/</code> для списка команд (/help, /hisobot, /post, /connect, /til).'
                   : botLanguage === 'en'
                     ? '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
                       `👑 <b>${profileLine}</b>\n` +
                       '💬 Chat with me here or open the web console below!\n\n' +
-                      '☀️ Every day at <b>07:00</b> (Tashkent), both owners receive a morning greeting, channel stats, and PNG chart.\n' +
+                      '☀️ Every day at <b>07:00</b> (Tashkent), both admins receive a morning greeting, channel stats, and PNG chart.\n' +
                       '⌨️ Type <code>/</code> to view all commands (/help, /hisobot, /post, /connect, /til).'
                     : '🤖 <b>NEXUS AI MANAGER</b>\n\n' +
                       `👑 <b>${profileLine}</b>\n` +
                       '💬 Men bilan shu yerda gaplashishingiz yoki quyidagi tugma orqali saytni ochishingiz mumkin!\n\n' +
-                      '☀️ Har kuni soat <b>07:00</b> da (Toshkent vaqti) ikkala OWNER ga ham tonggi salomlashuv, kanal statistikasi va grafik rasmi avtomatik keladi.\n' +
+                      '☀️ Har kuni soat <b>07:00</b> da (Toshkent vaqti) ikkala ADMIN ga ham tonggi salomlashuv, kanal statistikasi va grafik rasmi avtomatik keladi.\n' +
                       '⌨️ Yozish joyiga <code>/</code> qo‘ysangiz barcha buyruqlar namunasi chiqadi (/help, /hisobot, /post, /connect, /til).';
 
               await tgCall('sendMessage', {
@@ -3031,7 +3038,7 @@ async function startServer() {
       bootstrapRequired: allIds.length === 0,
       ownerCount: allIds.length,
       hasBotToken: Boolean(token),
-      botUsername: cachedBotUsername,
+      botUsername: session ? cachedBotUsername : null,
       currentUser,
     });
   });
@@ -3055,8 +3062,7 @@ async function startServer() {
     const { allowed } = getConfiguredOwners();
     if (!allowed.has(verified.user.id)) {
       res.status(403).json({
-        error: `Kirish taqiqlangan: sizning Telegram ID (${verified.user.id}) tasdiqlangan OWNER ro‘yxatida yo‘q.`,
-        telegramId: verified.user.id,
+        error: 'Kirish huquqiga ega emassiz.',
       });
       return;
     }
@@ -3088,7 +3094,7 @@ async function startServer() {
     const { allowed } = getConfiguredOwners();
     if (!allowed.has(telegramId)) {
       res.status(403).json({
-        error: `Kirish taqiqlangan: Telegram ID ${telegramId} tasdiqlangan OWNER ro‘yxatida yo‘q.`,
+        error: 'Kirish huquqiga ega emassiz.',
       });
       return;
     }
@@ -3294,7 +3300,7 @@ async function startServer() {
     }
     const { allowed, owner1, owner2, allIds: beforeIds } = getConfiguredOwners();
     if (allowed.has(newId)) {
-      res.status(409).json({ error: `Telegram ID ${newId} allaqachon OWNER ro‘yxatida bor.` });
+      res.status(409).json({ error: `Telegram ID ${newId} allaqachon ADMIN ro‘yxatida bor.` });
       return;
     }
 
@@ -3312,9 +3318,9 @@ async function startServer() {
       void notifyOwners(
         token,
         Array.from(new Set([...beforeIds, newId])),
-        `👑 <b>Yangi OWNER qo‘shildi!</b>\n🆔 ID: <code>${newId}</code>${
+        `👑 <b>Yangi ADMIN qo‘shildi!</b>\n🆔 ID: <code>${newId}</code>${
           safeFullName ? `\n👤 Ism: <b>${safeFullName}</b>` : ''
-        }\nQo‘shgan OWNER: <code>${req.ownerSession?.telegramId ?? ''}</code>`
+        }\nQo‘shgan ADMIN: <code>${req.ownerSession?.telegramId ?? ''}</code>`
       );
     }
 
@@ -3338,19 +3344,19 @@ async function startServer() {
     }
     const { envIds, allIds } = getConfiguredOwners();
     if (envIds.includes(targetId)) {
-      res.status(400).json({ error: 'Secrets / .env da belgilangan asosiy OWNER ni o‘chirib bo‘lmaydi.' });
+      res.status(400).json({ error: 'Secrets / .env da belgilangan asosiy ADMIN ni o‘chirib bo‘lmaydi.' });
       return;
     }
     if (!addedOwnerIds.has(targetId)) {
-      res.status(404).json({ error: 'Bu ID qo‘shilgan OWNER lar ro‘yxatida topilmadi.' });
+      res.status(404).json({ error: 'Bu ID qo‘shilgan ADMIN lar ro‘yxatida topilmadi.' });
       return;
     }
     if (allIds.length <= 1) {
-      res.status(400).json({ error: 'Kamida bitta OWNER qolishi shart.' });
+      res.status(400).json({ error: 'Kamida bitta ADMIN qolishi shart.' });
       return;
     }
     if (req.ownerSession?.telegramId === targetId) {
-      res.status(400).json({ error: 'O‘zingiz kirib turgan OWNER profilini o‘chira olmaysiz.' });
+      res.status(400).json({ error: 'O‘zingiz kirib turgan ADMIN profilini o‘chira olmaysiz.' });
       return;
     }
 
@@ -3507,7 +3513,7 @@ async function startServer() {
 
     const { postId, channelId, content, approvedByRole, scheduledAt, imageDataUrl } = req.body ?? {};
     if (approvedByRole === 'stranger') {
-      res.status(403).json({ error: 'Ruxsat berilmagan: faqat rasmiy OWNER tasdiqlashi mumkin.' });
+      res.status(403).json({ error: 'Ruxsat berilmagan: faqat rasmiy ADMIN tasdiqlashi mumkin.' });
       return;
     }
 
