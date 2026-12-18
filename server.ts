@@ -1265,7 +1265,11 @@ function normalizeBotLang(val: unknown): BotLang {
   return val === 'ru' || val === 'en' ? val : 'uz';
 }
 
-const RUNTIME_STATE_FILE = path.resolve(process.cwd(), '.nexus_runtime_state.json');
+const RUNTIME_DATA_DIR = process.env.DATA_DIR?.trim()
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : process.cwd();
+const RUNTIME_STATE_FILE = path.join(RUNTIME_DATA_DIR, '.nexus_runtime_state.json');
+const RUNTIME_STATE_BACKUP_FILE = path.join(RUNTIME_DATA_DIR, '.nexus_runtime_state.bak.json');
 const connectedChannels = new Map<number, ConnectedChannel>();
 const publishedPostLocks = new Set<number>();
 const channelStatsHistory = new Map<number, ChartPoint[]>();
@@ -1555,25 +1559,38 @@ function getTashkentClock(): { dateStr: string; hour: number; minute: number } {
   return { dateStr, hour, minute };
 }
 
+function parseRuntimeStateObject(filePath: string): {
+  channels?: ConnectedChannel[];
+  statsHistory?: Record<string, ChartPoint[]>;
+  postCounts?: Record<string, number>;
+  addedOwnerIds?: number[];
+  lastDailyMorningReportDate?: string | null;
+  globalStopAll?: boolean;
+  botLanguage?: BotLang;
+  sessionSecret?: string;
+  ownerSessions?: OwnerSession[];
+  revokedSessionIds?: string[];
+  pendingAuthRequests?: PendingOtpRequest[];
+  publishedPostLocks?: number[];
+  ownerBotStarted?: Record<string, boolean>;
+  ownerHistories?: Record<string, Array<{ role: 'user' | 'assistant'; content: string }>>;
+} | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const text = fs.readFileSync(filePath, 'utf-8').trim();
+    if (!text) return null;
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function loadRuntimeChannels(): void {
   try {
-    if (!fs.existsSync(RUNTIME_STATE_FILE)) return;
-    const raw = JSON.parse(fs.readFileSync(RUNTIME_STATE_FILE, 'utf-8')) as {
-      channels?: ConnectedChannel[];
-      statsHistory?: Record<string, ChartPoint[]>;
-      postCounts?: Record<string, number>;
-      addedOwnerIds?: number[];
-      lastDailyMorningReportDate?: string | null;
-      globalStopAll?: boolean;
-      botLanguage?: BotLang;
-      sessionSecret?: string;
-      ownerSessions?: OwnerSession[];
-      revokedSessionIds?: string[];
-      pendingAuthRequests?: PendingOtpRequest[];
-      publishedPostLocks?: number[];
-      ownerBotStarted?: Record<string, boolean>;
-      ownerHistories?: Record<string, Array<{ role: 'user' | 'assistant'; content: string }>>;
-    };
+    const raw =
+      parseRuntimeStateObject(RUNTIME_STATE_FILE) ??
+      parseRuntimeStateObject(RUNTIME_STATE_BACKUP_FILE);
+    if (!raw) return;
     for (const ch of raw.channels ?? []) {
       if (typeof ch.chatId === 'number') {
         connectedChannels.set(ch.chatId, ch);
@@ -1707,9 +1724,18 @@ function saveRuntimeChannels(): void {
       ownerBotStarted: ownerBotStartedObj,
       ownerHistories: ownerHistoriesObj,
     };
+    if (!fs.existsSync(RUNTIME_DATA_DIR)) {
+      fs.mkdirSync(RUNTIME_DATA_DIR, { recursive: true });
+    }
+    const serialized = JSON.stringify(payload, null, 2);
     const tmpFile = `${RUNTIME_STATE_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(payload, null, 2), 'utf-8');
+    fs.writeFileSync(tmpFile, serialized, 'utf-8');
     fs.renameSync(tmpFile, RUNTIME_STATE_FILE);
+    try {
+      fs.writeFileSync(RUNTIME_STATE_BACKUP_FILE, serialized, 'utf-8');
+    } catch {
+      // Non-fatal backup write failure
+    }
   } catch {
     // Non-fatal
   }
@@ -2120,11 +2146,111 @@ async function connectChannelByIdentifier(
     username: chatData.result.username ?? null,
     canPostMessages: true,
     connected: true,
-    connectedAt: new Date().toISOString(),
+    connectedAt: connectedChannels.get(chatData.result.id)?.connectedAt || new Date().toISOString(),
   };
   connectedChannels.set(ch.chatId, ch);
+
+  // Immediately capture a real subscriber snapshot so 07:00 reports and website charts have data
+  try {
+    const mcRes = await fetch(`https://api.telegram.org/bot${token}/getChatMemberCount`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: ch.chatId }),
+    });
+    const mcData = (await mcRes.json()) as { ok: boolean; result?: number };
+    if (mcData.ok && typeof mcData.result === 'number') {
+      const { dateStr } = getTashkentClock();
+      const totalBotPosts = channelPostCounts.get(ch.chatId) ?? 0;
+      const existingHist = [...(channelStatsHistory.get(ch.chatId) ?? [])];
+      const todayIdx = existingHist.findIndex((p) => p.date === dateStr);
+      const point: ChartPoint = {
+        date: dateStr,
+        subscribers: mcData.result,
+        postsPublished: totalBotPosts,
+      };
+      if (todayIdx >= 0) existingHist[todayIdx] = point;
+      else existingHist.push(point);
+      channelStatsHistory.set(ch.chatId, existingHist.slice(-30));
+    }
+  } catch {
+    // Non-fatal snapshot failure
+  }
+
   saveRuntimeChannels();
   return ch;
+}
+
+function getEnvConfiguredChannelIdentifiers(): string[] {
+  const raw = [
+    process.env.CONNECTED_CHANNELS || '',
+    process.env.DEFAULT_CHANNEL_ID || '',
+    process.env.CHANNEL_ID || '',
+  ]
+    .join(',')
+    .trim();
+  if (!raw) return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+async function ensureChannelsReady(token: string): Promise<ConnectedChannel[]> {
+  const active = Array.from(connectedChannels.values()).filter((c) => c.connected);
+  if (active.length > 0) return active;
+
+  // 1) Try re-verifying any previously stored channel in case it was transiently marked disconnected
+  for (const ch of connectedChannels.values()) {
+    try {
+      await connectChannelByIdentifier(token, ch.chatId);
+    } catch {
+      if (ch.username) {
+        try {
+          await connectChannelByIdentifier(token, `@${ch.username}`);
+        } catch {
+          // Keep stored entry intact
+        }
+      }
+    }
+  }
+
+  // 2) Try env-configured fallback channels (CONNECTED_CHANNELS / DEFAULT_CHANNEL_ID / CHANNEL_ID)
+  for (const idOrHandle of getEnvConfiguredChannelIdentifiers()) {
+    try {
+      await connectChannelByIdentifier(token, idOrHandle);
+    } catch {
+      // Non-fatal if bot not yet admin in that channel
+    }
+  }
+
+  return Array.from(connectedChannels.values()).filter((c) => c.connected);
+}
+
+async function verifyOwnerIsChannelAdmin(
+  token: string,
+  chatId: number,
+  allowedOwners: Set<number>
+): Promise<boolean> {
+  if (allowedOwners.size === 0) return false;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getChatAdministrators`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId }),
+    });
+    const data = (await res.json()) as {
+      ok: boolean;
+      result?: Array<{ user?: { id?: number } }>;
+    };
+    if (!data.ok || !Array.isArray(data.result)) return false;
+    return data.result.some((admin) => typeof admin.user?.id === 'number' && allowedOwners.has(admin.user.id));
+  } catch {
+    return false;
+  }
 }
 
 async function sendTelegramPhoto(
@@ -2316,19 +2442,9 @@ async function sendMorningGreetingAndStats(
     return { ownersNotified: 0, channelsReported: 0, skippedOwnerIds, language: reportLang };
   }
 
-  const activeChannels = Array.from(connectedChannels.values()).filter((c) => c.connected);
+  const activeChannels = await ensureChannelsReady(token);
   if (activeChannels.length === 0) {
-    const noChannelText =
-      reportLang === 'ru'
-        ? '📊 <b>Статистика каналов</b>\n\n' +
-          'Пока нет подключённого Telegram-канала. Добавьте бота администратором канала и подключите ссылку через сайт или командой <code>/connect @канал</code> — тогда каждый день в 07:00 вы будете получать статистику и PNG-график.'
-        : reportLang === 'en'
-          ? '📊 <b>Channel Statistics</b>\n\n' +
-            'No Telegram channel is connected yet. Add the bot as a channel admin and connect it from the website or with <code>/connect @channel</code> to receive daily 07:00 stats and PNG charts.'
-          : '📊 <b>Kanal statistikasi</b>\n\n' +
-            'Hozircha ulangan Telegram kanal yo‘q. Botni kanalingizga admin qilib, saytdan kanal havolasini ulang yoki <code>/connect @kanal</code> yuboring — shunda har kuni soat 07:00 da kanal statistikasi va grafik rasmi avtomatik keladi.';
-
-    await notifyOwners(token, reachableOwners, noChannelText);
+    // Do NOT spam the admin with "no channel connected" messages at 07:00
     return { ownersNotified, channelsReported: 0, skippedOwnerIds, language: reportLang };
   }
 
@@ -2908,9 +3024,12 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
     return (await res.json()) as { ok: boolean; result?: unknown };
   }
 
+  // Auto-restore env-configured or previously stored channels on startup
+  void ensureChannelsReady(token).catch(() => {});
+
   async function pollLoop() {
     const allowedUpdates = encodeURIComponent(
-      JSON.stringify(['message', 'my_chat_member', 'callback_query'])
+      JSON.stringify(['message', 'my_chat_member', 'callback_query', 'channel_post'])
     );
     while (true) {
       try {
@@ -2925,6 +3044,10 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               from?: { id: number };
               chat: { id: number; type: string; title?: string; username?: string };
               new_chat_member: { status: string; can_post_messages?: boolean };
+            };
+            channel_post?: {
+              message_id: number;
+              chat: { id: number; type: string; title?: string; username?: string };
             };
             callback_query?: {
               id: string;
@@ -3210,6 +3333,23 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                   ? `📢 <b>Kanal avtomatik ulandi!</b>\nNomi: <b>${ch.title}</b>\nID: <code>${ch.chatId}</code>\nEndi tasdiqlangan postlar shu kanalga joylanadi.`
                   : `⚠️ <b>Kanal uzildi:</b> ${ch.title} (<code>${ch.chatId}</code>)`
               );
+              continue;
+            }
+
+            // Auto-recover channel if bot sees a channel_post from a channel owned/managed by an authorized ADMIN
+            if (upd.channel_post && upd.channel_post.chat.type === 'channel') {
+              const postChat = upd.channel_post.chat;
+              const existing = connectedChannels.get(postChat.id);
+              if (!existing || !existing.connected) {
+                const isOwnerAdmin = await verifyOwnerIsChannelAdmin(token, postChat.id, allowedOwners);
+                if (isOwnerAdmin) {
+                  try {
+                    await connectChannelByIdentifier(token, postChat.id);
+                  } catch {
+                    // Non-fatal
+                  }
+                }
+              }
               continue;
             }
 
@@ -3677,6 +3817,11 @@ async function startServer() {
 
   const bridgeStatus = startTelegramBridgeIfConfigured();
 
+  // Public lightweight health check (useful for free Render uptime monitors)
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true });
+  });
+
   // Public Authentication Endpoints (ONLY routes accessible while locked)
   app.get('/api/auth/status', async (req: Request, res: Response) => {
     const { allIds } = getConfiguredOwners();
@@ -4091,9 +4236,145 @@ async function startServer() {
     res.send(photo.data);
   });
 
-  app.get('/api/studio/channels', (_req: Request, res: Response) => {
-    const list = Array.from(connectedChannels.values()).filter((c) => c.connected);
+  app.get('/api/studio/channels', async (_req: Request, res: Response) => {
+    const token = process.env.BOT_TOKEN?.trim();
+    let list = Array.from(connectedChannels.values()).filter((c) => c.connected);
+    if (list.length === 0 && token) {
+      list = await ensureChannelsReady(token);
+    }
     res.json({ channels: list });
+  });
+
+  app.post('/api/studio/channels/sync', async (req: Request, res: Response) => {
+    const token = process.env.BOT_TOKEN?.trim();
+    const rawSaved = Array.isArray(req.body?.channels) ? req.body.channels : [];
+    const restored: ConnectedChannel[] = [];
+    for (const item of rawSaved.slice(0, 20)) {
+      const chatId = Number(item?.chatId);
+      const username = typeof item?.username === 'string' ? item.username.replace(/^@/, '').trim() : null;
+      const title = typeof item?.title === 'string' ? item.title.trim() : '';
+      if (!Number.isInteger(chatId) || chatId === 0) continue;
+      if (connectedChannels.get(chatId)?.connected) {
+        restored.push(connectedChannels.get(chatId)!);
+        continue;
+      }
+      if (token) {
+        try {
+          const verified = await connectChannelByIdentifier(token, chatId);
+          restored.push(verified);
+          continue;
+        } catch {
+          if (username) {
+            try {
+              const verifiedByName = await connectChannelByIdentifier(token, `@${username}`);
+              restored.push(verifiedByName);
+              continue;
+            } catch {
+              // Fall back to preserving saved channel record
+            }
+          }
+        }
+      }
+      const preserved: ConnectedChannel = {
+        chatId,
+        title: title || (username ? `@${username}` : `Kanal ${chatId}`),
+        username: username || null,
+        canPostMessages: true,
+        connected: true,
+        connectedAt: typeof item?.connectedAt === 'string' ? item.connectedAt : new Date().toISOString(),
+      };
+      connectedChannels.set(chatId, preserved);
+      restored.push(preserved);
+    }
+    if (restored.length > 0) {
+      saveRuntimeChannels();
+    }
+    const list = Array.from(connectedChannels.values()).filter((c) => c.connected);
+    res.json({ ok: true, restoredCount: restored.length, channels: list });
+  });
+
+  app.get('/api/studio/overview', async (_req: Request, res: Response) => {
+    const token = process.env.BOT_TOKEN?.trim();
+    const { allIds } = getConfiguredOwners();
+    const activeChannels = token
+      ? await ensureChannelsReady(token)
+      : Array.from(connectedChannels.values()).filter((c) => c.connected);
+
+    const { dateStr } = getTashkentClock();
+    const channelStats: Array<{
+      chatId: number;
+      title: string;
+      username: string | null;
+      subscribers: number;
+      delta: number;
+      postsPublished: number;
+      history: ChartPoint[];
+    }> = [];
+
+    let totalSubscribers = 0;
+    let totalBotPosts = 0;
+
+    for (const ch of activeChannels) {
+      let subscribers = 0;
+      const existingHist = [...(channelStatsHistory.get(ch.chatId) ?? [])];
+      if (token) {
+        try {
+          const mcRes = await fetch(`https://api.telegram.org/bot${token}/getChatMemberCount`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: ch.chatId }),
+            signal: AbortSignal.timeout(5000),
+          });
+          const mcData = (await mcRes.json()) as { ok: boolean; result?: number };
+          if (mcData.ok && typeof mcData.result === 'number') {
+            subscribers = mcData.result;
+          }
+        } catch {
+          subscribers = existingHist.at(-1)?.subscribers ?? 0;
+        }
+      } else {
+        subscribers = existingHist.at(-1)?.subscribers ?? 0;
+      }
+
+      const postsPublished = channelPostCounts.get(ch.chatId) ?? 0;
+      const prevSnap = existingHist.filter((p) => p.date < dateStr).at(-1);
+      const delta = prevSnap ? subscribers - prevSnap.subscribers : 0;
+
+      if (subscribers > 0 || existingHist.length > 0) {
+        const todayIdx = existingHist.findIndex((p) => p.date === dateStr);
+        const point: ChartPoint = { date: dateStr, subscribers, postsPublished };
+        if (todayIdx >= 0) existingHist[todayIdx] = point;
+        else existingHist.push(point);
+        channelStatsHistory.set(ch.chatId, existingHist.slice(-30));
+      }
+
+      totalSubscribers += subscribers;
+      totalBotPosts += postsPublished;
+      channelStats.push({
+        chatId: ch.chatId,
+        title: ch.title,
+        username: ch.username,
+        subscribers,
+        delta,
+        postsPublished,
+        history: (channelStatsHistory.get(ch.chatId) ?? []).slice(-14),
+      });
+    }
+
+    if (activeChannels.length > 0) {
+      saveRuntimeChannels();
+    }
+
+    res.json({
+      activeChannelsCount: activeChannels.length,
+      totalSubscribers,
+      totalBotPosts,
+      adminCount: allIds.length,
+      stopAll: globalStopAll,
+      botLanguage,
+      lastDailyMorningReportDate,
+      channelStats,
+    });
   });
 
   app.get('/api/studio/bot-settings', (_req: Request, res: Response) => {
@@ -4137,7 +4418,7 @@ async function startServer() {
         void notifyOwners(
           token,
           Array.from(allowed),
-          `📢 <b>Kanal ulandi:</b> ${channel.title} (<code>${channel.chatId}</code>)`
+          `📢 <b>Kanal ulandi va saqlandi:</b> ${channel.title} (<code>${channel.chatId}</code>)`
         );
       }
       res.json({ channel });
@@ -4148,9 +4429,8 @@ async function startServer() {
 
   app.delete('/api/studio/channels/:chatId', (req: Request, res: Response) => {
     const chatId = Number(req.params.chatId);
-    const existing = connectedChannels.get(chatId);
-    if (existing) {
-      connectedChannels.set(chatId, { ...existing, connected: false });
+    if (connectedChannels.has(chatId)) {
+      connectedChannels.delete(chatId);
       saveRuntimeChannels();
     }
     res.json({ ok: true });

@@ -179,6 +179,40 @@ export interface Translations {
     initialAuditAction: string;
     initialAssistantGreeting: string;
     initialVoicePhrase: string;
+    kpiChannels: string;
+    kpiSubscribers: string;
+    kpiPosts: string;
+    kpiAdmins: string;
+    kpiTodayDelta: string;
+    savedAutoSyncBadge: string;
+    savedChannelsTitle: string;
+    disconnectChannelBtn: string;
+    confirmRemoveBtn: string;
+    channelSavedToast: string;
+    channelRemovedToast: string;
+    subscribersLabel: string;
+    postsCountLabel: string;
+    growthChartTitle: string;
+    growthChartEmpty: string;
+    filterAll: string;
+    filterPending: string;
+    filterPublished: string;
+    filterScheduled: string;
+    filterCancelled: string;
+    searchDraftsPlaceholder: string;
+    copyPostBtn: string;
+    copiedPostBtn: string;
+    deleteDraftBtn: string;
+    noMatchingDrafts: string;
+    quickTemplatesLabel: string;
+    quickTemplates: Array<{ label: string; topic: string; preset: string }>;
+    cloudDbTitle: string;
+    cloudDbDisconnectedDesc: string;
+    cloudDbConnectedDesc: string;
+    cloudDbConnectBtn: string;
+    cloudDbDisconnectBtn: string;
+    cloudDbSyncBtn: string;
+    cloudDbSyncedPrefix: string;
   };
   codebase: {
     searchPlaceholder: string;
@@ -413,6 +447,45 @@ export const I18N: Record<AppLang, Translations> = {
       initialAssistantGreeting:
         '☀️ XAYRLI TONG! Bugungi kuningiz omadli va barakali o‘tsin!\n😊 Kayfiyatingiz qanday? 📋 Bugungi rejalaringiz bormi?',
       initialVoicePhrase: 'Bugun soat 18:00 ga yangi post tayyorla.',
+      kpiChannels: 'Ulangan kanallar',
+      kpiSubscribers: 'Jami obunachilar',
+      kpiPosts: 'Bot orqali postlar',
+      kpiAdmins: 'ADMIN lar soni',
+      kpiTodayDelta: 'bugun',
+      savedAutoSyncBadge: 'Doimiy saqlangan',
+      savedChannelsTitle: 'Saqlangan kanallar',
+      disconnectChannelBtn: 'Uzish',
+      confirmRemoveBtn: 'Tasdiqlash',
+      channelSavedToast: 'Kanal saqlandi va endi o‘chib ketmaydi.',
+      channelRemovedToast: 'Kanal ro‘yxatdan olib tashlandi.',
+      subscribersLabel: 'obunachi',
+      postsCountLabel: 'post',
+      growthChartTitle: 'Obunachilar dinamikasi',
+      growthChartEmpty: 'Grafik ma’lumoti kanal ulangach avtomatik yig‘iladi.',
+      filterAll: 'Barchasi',
+      filterPending: 'Kutilmoqda',
+      filterPublished: 'Joylangan',
+      filterScheduled: 'Rejalashtirilgan',
+      filterCancelled: 'Bekor',
+      searchDraftsPlaceholder: 'Postlardan qidirish...',
+      copyPostBtn: 'Nusxalash',
+      copiedPostBtn: 'Nusxalandi',
+      deleteDraftBtn: 'O‘chirish',
+      noMatchingDrafts: 'Tanlangan filtr bo‘yicha post topilmadi.',
+      quickTemplatesLabel: 'Tezkor mavzular:',
+      quickTemplates: [
+        { label: 'Tonggi motivatsiya', topic: 'Yangi kunni samarali boshlash va maqsadlarga erishish bo‘yicha 3 ta amaliy qoida', preset: 'motivational' },
+        { label: 'Foydali maslahat', topic: 'Vaqtni to‘g‘ri taqsimlash va diqqatni jamlash sirlari', preset: 'educational' },
+        { label: 'Reklama e’lon', topic: 'Xizmat yoki mahsulotimiz uchun ishonchli va sotuvchi e’lon matni', preset: 'ad' },
+        { label: 'Qiziqarli fakt', topic: 'Kundalik hayotda ko‘pchilik bilmaydigan qiziqarli ilmiy faktlar', preset: 'fact' },
+      ],
+      cloudDbTitle: 'Bulutli Ma’lumotlar Bazasi (Firestore)',
+      cloudDbDisconnectedDesc: 'Kanallar, postlar va sozlamalarni doimiy saqlash uchun Google orqali ulang.',
+      cloudDbConnectedDesc: 'Kanallar va ma’lumotlar bulutda saqlanadi hamda serverga avtomatik uzatiladi.',
+      cloudDbConnectBtn: 'Bazaga ulash (Google)',
+      cloudDbDisconnectBtn: 'Chiqish',
+      cloudDbSyncBtn: 'Sinxronlash',
+      cloudDbSyncedPrefix: 'Oxirgi sinxronlash:',
     },
     codebase: {
       searchPlaceholder: 'Fayl qidirish...',
@@ -646,6 +719,45 @@ export const I18N: Record<AppLang, Translations> = {
       initialAssistantGreeting:
         '☀️ ДОБРОЕ УТРО! Пусть сегодняшний день будет удачным и продуктивным!\n😊 Как ваше настроение? 📋 Есть планы на сегодня?',
       initialVoicePhrase: 'Подготовь новый пост на сегодня на 18:00.',
+      kpiChannels: 'Подключённые каналы',
+      kpiSubscribers: 'Всего подписчиков',
+      kpiPosts: 'Постов через бота',
+      kpiAdmins: 'Всего ADMIN',
+      kpiTodayDelta: 'сегодня',
+      savedAutoSyncBadge: 'Сохранено навсегда',
+      savedChannelsTitle: 'Сохранённые каналы',
+      disconnectChannelBtn: 'Отключить',
+      confirmRemoveBtn: 'Подтвердить',
+      channelSavedToast: 'Канал сохранён и не пропадёт после перезапуска.',
+      channelRemovedToast: 'Канал удалён из списка.',
+      subscribersLabel: 'подписч.',
+      postsCountLabel: 'постов',
+      growthChartTitle: 'Динамика подписчиков',
+      growthChartEmpty: 'Данные графика собираются автоматически после подключения канала.',
+      filterAll: 'Все',
+      filterPending: 'Ожидают',
+      filterPublished: 'Опубликовано',
+      filterScheduled: 'Запланировано',
+      filterCancelled: 'Отменённые',
+      searchDraftsPlaceholder: 'Поиск по постам...',
+      copyPostBtn: 'Копировать',
+      copiedPostBtn: 'Скопировано',
+      deleteDraftBtn: 'Удалить',
+      noMatchingDrafts: 'По выбранному фильтру постов нет.',
+      quickTemplatesLabel: 'Быстрые темы:',
+      quickTemplates: [
+        { label: 'Утренняя мотивация', topic: '3 практических правила, как продуктивно начать день и достигать целей', preset: 'motivational' },
+        { label: 'Полезный совет', topic: 'Секреты тайм-менеджмента и концентрации внимания', preset: 'educational' },
+        { label: 'Рекламный пост', topic: 'Продающее и убедительное объявление о продукте или услуге', preset: 'ad' },
+        { label: 'Интересный факт', topic: 'Удивительные научные факты, о которых многие не знают', preset: 'fact' },
+      ],
+      cloudDbTitle: 'Облачная база данных (Firestore)',
+      cloudDbDisconnectedDesc: 'Подключите Google, чтобы каналы, посты и настройки сохранялись навсегда.',
+      cloudDbConnectedDesc: 'Каналы и данные хранятся в облаке и автоматически передаются серверу.',
+      cloudDbConnectBtn: 'Подключить (Google)',
+      cloudDbDisconnectBtn: 'Выйти',
+      cloudDbSyncBtn: 'Синхронизировать',
+      cloudDbSyncedPrefix: 'Синхронизировано:',
     },
     codebase: {
       searchPlaceholder: 'Поиск файла...',
@@ -879,6 +991,45 @@ export const I18N: Record<AppLang, Translations> = {
       initialAssistantGreeting:
         '☀️ GOOD MORNING! Wishing you a productive and joyful day ahead!\n😊 How are you feeling? 📋 Any plans for today?',
       initialVoicePhrase: 'Prepare a new post for today at 18:00.',
+      kpiChannels: 'Connected channels',
+      kpiSubscribers: 'Total subscribers',
+      kpiPosts: 'Bot-published posts',
+      kpiAdmins: 'Active ADMINs',
+      kpiTodayDelta: 'today',
+      savedAutoSyncBadge: 'Auto-saved',
+      savedChannelsTitle: 'Saved channels',
+      disconnectChannelBtn: 'Remove',
+      confirmRemoveBtn: 'Confirm',
+      channelSavedToast: 'Channel saved and protected across restarts.',
+      channelRemovedToast: 'Channel removed from saved list.',
+      subscribersLabel: 'subscribers',
+      postsCountLabel: 'posts',
+      growthChartTitle: 'Subscriber growth',
+      growthChartEmpty: 'Growth snapshots are recorded automatically once a channel is connected.',
+      filterAll: 'All',
+      filterPending: 'Pending',
+      filterPublished: 'Published',
+      filterScheduled: 'Scheduled',
+      filterCancelled: 'Cancelled',
+      searchDraftsPlaceholder: 'Search posts...',
+      copyPostBtn: 'Copy',
+      copiedPostBtn: 'Copied',
+      deleteDraftBtn: 'Delete',
+      noMatchingDrafts: 'No posts match the current filter.',
+      quickTemplatesLabel: 'Quick topics:',
+      quickTemplates: [
+        { label: 'Morning motivation', topic: '3 practical rules to start the day focused and reach your goals', preset: 'motivational' },
+        { label: 'Helpful tip', topic: 'Simple time-management habits that boost daily focus', preset: 'educational' },
+        { label: 'Promo post', topic: 'Clear and trustworthy promotional announcement for a product or service', preset: 'ad' },
+        { label: 'Fun fact', topic: 'Surprising science facts most people have never heard before', preset: 'fact' },
+      ],
+      cloudDbTitle: 'Cloud Database (Firestore)',
+      cloudDbDisconnectedDesc: 'Connect Google to persist channels, drafts, and settings across restarts.',
+      cloudDbConnectedDesc: 'Channels and data are stored in the cloud and auto-synced to the bot server.',
+      cloudDbConnectBtn: 'Connect (Google)',
+      cloudDbDisconnectBtn: 'Sign out',
+      cloudDbSyncBtn: 'Sync now',
+      cloudDbSyncedPrefix: 'Last synced:',
     },
     codebase: {
       searchPlaceholder: 'Search files...',

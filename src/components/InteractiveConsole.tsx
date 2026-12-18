@@ -3,26 +3,35 @@ import {
   AlertTriangle,
   Bot,
   CalendarClock,
+  Check,
   CheckCircle2,
+  Cloud,
+  Copy,
+  Database,
   ExternalLink,
   Eye,
   Image as ImageIcon,
   ImageOff,
   Link2,
   Lock,
+  LogOut,
   Mic,
   Pencil,
+  Radio,
   RefreshCw,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  TrendingUp,
   UserPlus,
   Users,
   XCircle,
 } from 'lucide-react';
 import { I18N, type AppLang, type Translations } from '../i18n';
+import { useCloudSync } from '../hooks/useCloudSync';
 import type { AuthOwnerProfile } from './LockScreen';
 
 interface ConnectedChannel {
@@ -33,6 +42,35 @@ interface ConnectedChannel {
   connected: boolean;
   connectedAt?: string;
 }
+
+interface ChartPoint {
+  date: string;
+  subscribers: number;
+  postsPublished: number;
+}
+
+interface ChannelOverviewStat {
+  chatId: number;
+  title: string;
+  username: string | null;
+  subscribers: number;
+  delta: number;
+  postsPublished: number;
+  history: ChartPoint[];
+}
+
+interface StudioOverview {
+  activeChannelsCount: number;
+  totalSubscribers: number;
+  totalBotPosts: number;
+  adminCount: number;
+  stopAll: boolean;
+  botLanguage: AppLang;
+  lastDailyMorningReportDate: string | null;
+  channelStats: ChannelOverviewStat[];
+}
+
+const SAVED_CHANNELS_STORAGE_KEY = 'nexus_saved_channels_v1';
 
 interface DraftPost {
   id: number;
@@ -160,6 +198,24 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   t,
 }) => {
   const actor: ActorRole = authUser.role === 'stranger' ? 'owner1' : authUser.role;
+  const {
+    cloudUser,
+    cloudBusy,
+    cloudError,
+    lastSyncedAt,
+    connectCloudDb,
+    disconnectCloudDb,
+    loadChannelsFromCloud,
+    saveChannelToCloud,
+    removeChannelFromCloud,
+    loadDraftsFromCloud,
+    saveDraftToCloud,
+    deleteDraftFromCloud,
+    addAuditToCloud,
+    saveSettingsToCloud,
+    loadSettingsFromCloud,
+  } = useCloudSync(authUser.id);
+  const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
   const [stopAll, setStopAll] = useState<boolean>(false);
   const [ownersList, setOwnersList] = useState<DetectedOwnerProfile[]>([{ ...authUser, isSelf: true }]);
   const [newOwnerIdInput, setNewOwnerIdInput] = useState<string>('');
@@ -203,13 +259,30 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [withImage, setWithImage] = useState<boolean>(true);
   const [generating, setGenerating] = useState<boolean>(false);
   const [genError, setGenError] = useState<string | null>(null);
-  const [channels, setChannels] = useState<ConnectedChannel[]>([]);
+  const [channels, setChannels] = useState<ConnectedChannel[]>(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_CHANNELS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ConnectedChannel[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
   const [selectedChannelId, setSelectedChannelId] = useState<string>(
     () => readSavedConsole().selectedChannelId ?? ''
   );
   const [channelInput, setChannelInput] = useState<string>('');
   const [connectingChannel, setConnectingChannel] = useState<boolean>(false);
   const [channelError, setChannelError] = useState<string | null>(null);
+  const [channelNotice, setChannelNotice] = useState<string | null>(null);
+  const [confirmRemoveChannelId, setConfirmRemoveChannelId] = useState<number | null>(null);
+  const [overview, setOverview] = useState<StudioOverview | null>(null);
+  const [draftFilter, setDraftFilter] = useState<'all' | 'pending_approval' | 'published' | 'scheduled' | 'cancelled'>('all');
+  const [draftSearch, setDraftSearch] = useState<string>('');
+  const [copiedPostId, setCopiedPostId] = useState<number | null>(null);
   const [publishingPostId, setPublishingPostId] = useState<number | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<DraftPost[]>(() => {
@@ -351,7 +424,11 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
 
   const pushAudit = (action: string, status: 'success' | 'denied' = 'success') => {
     const now = new Date().toTimeString().slice(0, 5);
-    setAuditLogs((prev) => [{ id: Date.now(), time: now, actor: actorLabel, action, status }, ...prev.slice(0, 7)]);
+    const entry: AuditEntry = { id: Date.now(), time: now, actor: actorLabel, action, status };
+    setAuditLogs((prev) => [entry, ...prev.slice(0, 7)]);
+    if (cloudUser?.emailVerified) {
+      void addAuditToCloud(entry);
+    }
   };
 
   const authFetch = useCallback(
@@ -427,24 +504,154 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     }
   };
 
-  const refreshChannels = async () => {
+  const saveChannelsBackup = useCallback((list: ConnectedChannel[]) => {
+    try {
+      localStorage.setItem(SAVED_CHANNELS_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const readChannelsBackup = useCallback((): ConnectedChannel[] => {
+    try {
+      const raw = localStorage.getItem(SAVED_CHANNELS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ConnectedChannel[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  }, []);
+
+  const refreshOverview = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/studio/overview');
+      if (res.ok) {
+        const data = (await res.json()) as StudioOverview;
+        setOverview(data);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, [authFetch]);
+
+  const refreshChannels = useCallback(async () => {
     try {
       const res = await authFetch('/api/studio/channels');
       const data = await parseApiJson<{ channels?: ConnectedChannel[] }>(res);
-      if (res.ok && Array.isArray(data.channels)) {
-        setChannels(data.channels);
-        if (data.channels.length > 0) {
-          setSelectedChannelId((prev) =>
-            prev && data.channels!.some((c) => String(c.chatId) === prev)
-              ? prev
-              : String(data.channels![0].chatId)
-          );
+      let serverList = res.ok && Array.isArray(data.channels) ? data.channels : [];
+      const localBackup = readChannelsBackup();
+      const cloudList = cloudUser?.emailVerified ? await loadChannelsFromCloud() : [];
+
+      // Merge local backup + Firestore cloud + server list
+      const mergedMap = new Map<number, ConnectedChannel>();
+      for (const ch of localBackup) mergedMap.set(ch.chatId, ch);
+      for (const ch of cloudList) mergedMap.set(ch.chatId, ch);
+      for (const ch of serverList) mergedMap.set(ch.chatId, ch);
+      const mergedAll = Array.from(mergedMap.values());
+
+      // Auto-restore any channels missing on the server (e.g., after container restart)
+      const missingOnServer = mergedAll.filter(
+        (saved) => !serverList.some((srv) => srv.chatId === saved.chatId)
+      );
+      if (missingOnServer.length > 0) {
+        try {
+          const syncRes = await authFetch('/api/studio/channels/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ channels: mergedAll }),
+          });
+          const syncData = await parseApiJson<{ channels?: ConnectedChannel[] }>(syncRes);
+          if (syncRes.ok && Array.isArray(syncData.channels)) {
+            serverList = syncData.channels;
+          }
+        } catch {
+          // Keep merged channels visible even if sync transiently fails
         }
       }
+
+      // Push any channels missing in Firestore up to the cloud DB
+      if (cloudUser?.emailVerified) {
+        const missingInCloud = mergedAll.filter(
+          (ch) => !cloudList.some((c) => c.chatId === ch.chatId)
+        );
+        for (const ch of missingInCloud) {
+          void saveChannelToCloud(ch);
+        }
+      }
+
+      const finalMap = new Map<number, ConnectedChannel>();
+      for (const ch of mergedAll) finalMap.set(ch.chatId, ch);
+      for (const ch of serverList) finalMap.set(ch.chatId, ch);
+      const finalList = Array.from(finalMap.values());
+
+      setChannels(finalList);
+      saveChannelsBackup(finalList);
+
+      if (finalList.length > 0) {
+        setSelectedChannelId((prev) =>
+          prev && finalList.some((c) => String(c.chatId) === prev)
+            ? prev
+            : String(finalList[0].chatId)
+        );
+      }
+      void refreshOverview();
     } catch {
-      // Ignore transient initial fetch issues
+      // Preserve existing channels on transient error
     }
-  };
+  }, [
+    authFetch,
+    readChannelsBackup,
+    saveChannelsBackup,
+    refreshOverview,
+    cloudUser,
+    loadChannelsFromCloud,
+    saveChannelToCloud,
+  ]);
+
+  const syncAllWithCloud = useCallback(async () => {
+    if (!cloudUser?.emailVerified) return;
+    setCloudSyncing(true);
+    try {
+      await refreshChannels();
+      const cloudDrafts = await loadDraftsFromCloud();
+      if (cloudDrafts.length > 0) {
+        setDrafts((prev) => {
+          const map = new Map<number, DraftPost>();
+          for (const cd of cloudDrafts) {
+            const localMatch = prev.find((p) => p.id === cd.id);
+            map.set(cd.id, {
+              ...cd,
+              imageDataUrl: localMatch?.imageDataUrl ?? null,
+              includeImage: localMatch?.includeImage ?? false,
+              imageLoading: false,
+            });
+          }
+          for (const local of prev) {
+            if (!map.has(local.id)) map.set(local.id, local);
+          }
+          return Array.from(map.values()).sort((a, b) => b.id - a.id);
+        });
+      }
+      const cloudSettings = await loadSettingsFromCloud();
+      if (cloudSettings?.botLanguage) {
+        setBotLang(cloudSettings.botLanguage);
+      }
+      if (cloudSettings?.selectedChannelId) {
+        setSelectedChannelId((prev) => prev || cloudSettings.selectedChannelId || '');
+      }
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, [cloudUser, refreshChannels, loadDraftsFromCloud, loadSettingsFromCloud]);
+
+  useEffect(() => {
+    if (cloudUser?.emailVerified) {
+      void syncAllWithCloud();
+    }
+  }, [cloudUser, syncAllWithCloud]);
 
   const handleConnectChannel = async () => {
     const identifier = channelInput.trim();
@@ -454,6 +661,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     }
     setConnectingChannel(true);
     setChannelError(null);
+    setChannelNotice(null);
     setPublishError(null);
     try {
       const res = await authFetch('/api/studio/channels/connect', {
@@ -468,15 +676,65 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       const connected = data.channel;
       setChannels((prev) => {
         const filtered = prev.filter((c) => c.chatId !== connected.chatId);
-        return [connected, ...filtered];
+        const next = [connected, ...filtered];
+        saveChannelsBackup(next);
+        return next;
       });
       setSelectedChannelId(String(connected.chatId));
       setChannelInput('');
+      setChannelNotice(t.channelSavedToast);
       pushAudit(`${t.connectedBadgePrefix} ${connected.title} (${connected.chatId})`);
+      if (cloudUser?.emailVerified) {
+        void saveChannelToCloud(connected);
+        void saveSettingsToCloud({ botLanguage: botLang, selectedChannelId: String(connected.chatId) });
+      }
+      void refreshOverview();
     } catch (err) {
       setChannelError(err instanceof Error ? err.message : 'Error');
     } finally {
       setConnectingChannel(false);
+    }
+  };
+
+  const handleRemoveChannel = async (chatId: number) => {
+    setConfirmRemoveChannelId(null);
+    setChannelError(null);
+    setChannelNotice(null);
+    try {
+      await authFetch(`/api/studio/channels/${chatId}`, { method: 'DELETE' });
+    } catch {
+      // Non-fatal
+    }
+    setChannels((prev) => {
+      const next = prev.filter((c) => c.chatId !== chatId);
+      saveChannelsBackup(next);
+      setSelectedChannelId((sel) => (sel === String(chatId) ? (next[0] ? String(next[0].chatId) : '') : sel));
+      return next;
+    });
+    setChannelNotice(t.channelRemovedToast);
+    pushAudit(`- Kanal: ${chatId}`);
+    if (cloudUser?.emailVerified) {
+      void removeChannelFromCloud(chatId);
+    }
+    void refreshOverview();
+  };
+
+  const handleCopyPost = (postId: number, content: string) => {
+    const plain = content.replace(/<[^>]+>/g, '');
+    try {
+      void navigator.clipboard.writeText(plain);
+      setCopiedPostId(postId);
+      setTimeout(() => setCopiedPostId((curr) => (curr === postId ? null : curr)), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleDeleteDraft = (postId: number) => {
+    setDrafts((prev) => prev.filter((d) => d.id !== postId));
+    pushAudit(`- Draft #${postId}`);
+    if (cloudUser?.emailVerified) {
+      void deleteDraftFromCloud(postId);
     }
   };
 
@@ -507,7 +765,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
         }
       })
       .catch(() => {});
-  }, [authFetch]);
+  }, [authFetch, refreshChannels]);
 
   useEffect(() => {
     if (!ownersVersion) return;
@@ -612,6 +870,9 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       };
       setDrafts((prev) => [newPost, ...prev]);
       pushAudit(`Post #${newPost.id} (${t.statusPending})`);
+      if (cloudUser?.emailVerified) {
+        void saveDraftToCloud(newPost, 'edit');
+      }
 
       if (withImage) {
         void generateImageForDraft(newPostId, effectiveTopic, data.content, preset);
@@ -661,20 +922,20 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
         throw new Error(data.error || 'Error');
       }
 
+      const publishedDraft: DraftPost = {
+        ...draft,
+        status: 'published',
+        channelTitle: data.channelTitle || draft.channelTitle,
+        approvedBy: actorLabel,
+        messageId: data.messageId,
+        telegramLink: data.link ?? null,
+      };
       setDrafts((prev) =>
-        prev.map((d) =>
-          d.id === postId
-            ? {
-                ...d,
-                status: 'published',
-                channelTitle: data.channelTitle || d.channelTitle,
-                approvedBy: actorLabel,
-                messageId: data.messageId,
-                telegramLink: data.link ?? null,
-              }
-            : d
-        )
+        prev.map((d) => (d.id === postId ? publishedDraft : d))
       );
+      if (cloudUser?.emailVerified) {
+        void saveDraftToCloud(publishedDraft, 'status');
+      }
       pushAudit(`Post #${postId} → ${data.channelTitle || selectedChannelId}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Error';
@@ -700,13 +961,21 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
 
   const handleCancelPost = (postId: number) => {
     if (!guardOwner()) return;
+    const target = drafts.find((d) => d.id === postId);
     setDrafts((prev) => prev.map((d) => (d.id === postId ? { ...d, status: 'cancelled' } : d)));
+    if (target && cloudUser?.emailVerified) {
+      void saveDraftToCloud({ ...target, status: 'cancelled' }, 'status');
+    }
     pushAudit(`Post #${postId}: ${t.statusCancelled}`);
   };
 
   const handleSaveEdit = (postId: number) => {
     if (!guardOwner()) return;
+    const target = drafts.find((d) => d.id === postId);
     setDrafts((prev) => prev.map((d) => (d.id === postId ? { ...d, content: editText } : d)));
+    if (target && cloudUser?.emailVerified) {
+      void saveDraftToCloud({ ...target, content: editText }, 'edit');
+    }
     setEditingPostId(null);
     pushAudit(`Post #${postId}: ${t.editBtn}`);
   };
@@ -746,19 +1015,19 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       }
 
       const finalTime = data.scheduledFor || scheduleInput;
+      const scheduledDraft: DraftPost = {
+        ...draft,
+        status: 'scheduled',
+        scheduledFor: finalTime,
+        channelTitle: data.channelTitle || draft.channelTitle,
+        approvedBy: actorLabel,
+      };
       setDrafts((prev) =>
-        prev.map((d) =>
-          d.id === postId
-            ? {
-                ...d,
-                status: 'scheduled',
-                scheduledFor: finalTime,
-                channelTitle: data.channelTitle || d.channelTitle,
-                approvedBy: actorLabel,
-              }
-            : d
-        )
+        prev.map((d) => (d.id === postId ? scheduledDraft : d))
       );
+      if (cloudUser?.emailVerified) {
+        void saveDraftToCloud(scheduledDraft, 'status');
+      }
       setSchedulingPostId(null);
       pushAudit(`Post #${postId} → ${finalTime} (${data.channelTitle || selectedChannelId})`);
     } catch (err) {
@@ -822,8 +1091,138 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     }
   };
 
+  const activeChannelStat =
+    overview?.channelStats.find((c) => String(c.chatId) === selectedChannelId) ??
+    overview?.channelStats[0] ??
+    null;
+
+  const filteredDrafts = drafts.filter((d) => {
+    const matchesStatus = draftFilter === 'all' || d.status === draftFilter;
+    const q = draftSearch.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      d.content.toLowerCase().includes(q) ||
+      (d.topic ?? '').toLowerCase().includes(q) ||
+      d.channelTitle.toLowerCase().includes(q) ||
+      String(d.id).includes(q);
+    return matchesStatus && matchesQuery;
+  });
+
+  const renderGrowthChart = (history: ChartPoint[]) => {
+    if (!history || history.length === 0) {
+      return (
+        <div className="py-5 px-3 rounded-md border border-dashed border-slate-200 dark:border-slate-700 text-center text-[11px] text-slate-500 dark:text-slate-400">
+          {t.growthChartEmpty}
+        </div>
+      );
+    }
+    const vals = history.map((h) => h.subscribers);
+    const minVal = Math.min(...vals);
+    const maxVal = Math.max(...vals);
+    const range = Math.max(1, maxVal - minVal);
+    const w = 320;
+    const h = 88;
+    const padX = 12;
+    const padY = 12;
+    const pts = history.map((pt, i) => {
+      const x = history.length === 1 ? w / 2 : padX + (i / (history.length - 1)) * (w - padX * 2);
+      const y = h - padY - ((pt.subscribers - minVal) / range) * (h - padY * 2);
+      return { x, y, pt };
+    });
+    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+    const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${h - padY} L ${pts[0].x.toFixed(1)} ${h - padY} Z`;
+
+    return (
+      <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <span className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
+            <TrendingUp className="w-3.5 h-3.5 text-blue-600" />
+            <span>{t.growthChartTitle}</span>
+          </span>
+          <span className="font-mono tabular-nums text-slate-500">
+            {history[0].date.slice(5)} → {history[history.length - 1].date.slice(5)}
+          </span>
+        </div>
+        <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-24 overflow-visible" role="img" aria-label={t.growthChartTitle}>
+          <path d={areaPath} fill="rgba(37, 99, 235, 0.14)" />
+          {pts.length > 1 && (
+            <path d={linePath} fill="none" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          )}
+          {pts.map((p, i) => (
+            <circle key={`${p.pt.date}-${i}`} cx={p.x} cy={p.y} r="3" fill="#2563eb" stroke="#ffffff" strokeWidth="1.5">
+              <title>{`${p.pt.date}: ${p.pt.subscribers}`}</title>
+            </circle>
+          ))}
+        </svg>
+        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
+          <span>Min: {minVal.toLocaleString('en-US')}</span>
+          <span className="text-slate-900 dark:text-white font-semibold">
+            {vals[vals.length - 1].toLocaleString('en-US')} {t.subscribersLabel}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4 sm:space-y-6">
+      {/* Live Overview KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="truncate">{t.kpiChannels}</span>
+            <Radio className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          </div>
+          <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {channels.length}
+          </div>
+          <p className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
+            {selectedChannel ? selectedChannel.title : t.noChannelOption}
+          </p>
+        </div>
+
+        <div className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="truncate">{t.kpiSubscribers}</span>
+            <TrendingUp className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+          </div>
+          <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {(overview?.totalSubscribers ?? 0).toLocaleString('en-US')}
+          </div>
+          <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            {activeChannelStat
+              ? `${activeChannelStat.delta >= 0 ? '+' : ''}${activeChannelStat.delta} ${t.kpiTodayDelta}`
+              : t.savedAutoSyncBadge}
+          </p>
+        </div>
+
+        <div className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="truncate">{t.kpiPosts}</span>
+            <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+          </div>
+          <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {overview?.totalBotPosts ?? 0}
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            {drafts.filter((d) => d.status === 'pending_approval').length} · {t.filterPending}
+          </p>
+        </div>
+
+        <div className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-1">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="truncate">{t.kpiAdmins}</span>
+            <Users className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400 shrink-0" />
+          </div>
+          <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+            {ownersList.length}
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            {t.savedAutoSyncBadge}
+          </p>
+        </div>
+      </div>
+
       {/* Verified Owner Bar + "Owner qo'shish" Panel + STOP ALL */}
       <div className="p-3.5 sm:p-4 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -974,6 +1373,70 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             {t.groqMissingPrefix} <code className="font-mono">GROQ_API_KEY</code> {t.groqMissingSuffix}
           </div>
         )}
+
+        {/* Firebase Firestore Cloud DB Sync Bar */}
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
+            {cloudUser ? (
+              <Cloud className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+            ) : (
+              <Database className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5 sm:mt-0" />
+            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap text-xs font-semibold text-slate-900 dark:text-white">
+                <span>{t.cloudDbTitle}</span>
+                {cloudUser?.email && (
+                  <span className="font-mono text-[11px] font-normal text-emerald-600 dark:text-emerald-400 truncate max-w-[220px]">
+                    {cloudUser.email}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {cloudUser
+                  ? `${t.cloudDbConnectedDesc}${lastSyncedAt ? ` (${t.cloudDbSyncedPrefix} ${lastSyncedAt})` : ''}`
+                  : t.cloudDbDisconnectedDesc}
+              </p>
+              {cloudError && (
+                <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5 break-words">{cloudError}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {cloudUser ? (
+              <>
+                <button
+                  type="button"
+                  disabled={cloudSyncing || cloudBusy}
+                  onClick={() => void syncAllWithCloud()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60 rounded-md hover:bg-emerald-100 dark:hover:bg-emerald-950 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                  <span>{t.cloudDbSyncBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={() => void disconnectCloudDb()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{t.cloudDbDisconnectBtn}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={cloudBusy}
+                onClick={() => void connectCloudDb()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md whitespace-nowrap"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>{t.cloudDbConnectBtn}</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Main 2-Column Interactive Studio */}
@@ -1027,20 +1490,87 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                 </div>
               </div>
 
-              {selectedChannel && (
-                <div className="px-3 py-2 rounded-md bg-white dark:bg-white text-slate-950 dark:text-slate-950 border border-emerald-500 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-slate-950 min-w-0">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span className="truncate">
-                      {t.connectedBadgePrefix} {selectedChannel.title}{' '}
-                      {selectedChannel.username
-                        ? `(@${selectedChannel.username})`
-                        : `(ID: ${selectedChannel.chatId})`}
-                    </span>
-                  </span>
-                  <span className="font-mono text-[11px] font-semibold text-slate-800 shrink-0">
-                    {selectedChannel.chatId}
-                  </span>
+              {channels.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
+                    <span className="font-medium">{t.savedChannelsTitle} ({channels.length})</span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">{t.savedAutoSyncBadge}</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {channels.map((ch) => {
+                      const isActive = String(ch.chatId) === selectedChannelId;
+                      const stat = overview?.channelStats.find((s) => s.chatId === ch.chatId);
+                      return (
+                        <div
+                          key={ch.chatId}
+                          onClick={() => {
+                            setSelectedChannelId(String(ch.chatId));
+                            setPublishError(null);
+                          }}
+                          className={`cursor-pointer px-3 py-2 rounded-md border flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${
+                            isActive
+                              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500 text-slate-900 dark:text-white'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <CheckCircle2
+                              className={`w-4 h-4 shrink-0 ${
+                                isActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold truncate">
+                                {ch.title}{' '}
+                                <span className="font-mono font-normal text-[11px] text-slate-500">
+                                  {ch.username ? `@${ch.username}` : ch.chatId}
+                                </span>
+                              </div>
+                              {stat && (
+                                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                  {stat.subscribers.toLocaleString('en-US')} {t.subscribersLabel} · {stat.postsPublished} {t.postsCountLabel}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div
+                            className="flex items-center gap-1.5 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {confirmRemoveChannelId === ch.chatId ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRemoveChannel(ch.chatId)}
+                                  className="px-2 py-1 text-[11px] font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded"
+                                >
+                                  {t.confirmRemoveBtn}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveChannelId(null)}
+                                  className="px-2 py-1 text-[11px] border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  {t.cancel}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveChannelId(ch.chatId)}
+                                title={t.disconnectChannelBtn}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded border border-rose-200 dark:border-rose-900/50"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span className="hidden sm:inline">{t.disconnectChannelBtn}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -1071,6 +1601,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
               {channels.length === 0 && !channelError && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">{t.channelHelper}</p>
               )}
+              {channelNotice && <p className="text-xs text-emerald-600 dark:text-emerald-400">{channelNotice}</p>}
               {channelError && <p className="text-xs text-rose-600 dark:text-rose-400">{channelError}</p>}
             </div>
 
@@ -1117,9 +1648,31 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                     type="text"
                     value={topicInput}
                     onChange={(e) => setTopicInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleGeneratePost();
+                      }
+                    }}
                     placeholder={t.topicPlaceholder}
                     className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
                   />
+                </div>
+                <div className="sm:col-span-12 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">{t.quickTemplatesLabel}</span>
+                  {t.quickTemplates.map((tpl) => (
+                    <button
+                      key={tpl.label}
+                      type="button"
+                      onClick={() => {
+                        setTopicInput(tpl.topic);
+                        setPreset(tpl.preset);
+                      }}
+                      className="px-2 py-1 text-[11px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-700 dark:hover:text-blue-300 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded transition-colors"
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
                 </div>
                 <div className="sm:col-span-12">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -1168,9 +1721,52 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             {genError && <p className="text-xs text-rose-600 dark:text-rose-400">{genError}</p>}
             {publishError && <p className="text-xs text-rose-600 dark:text-rose-400">{publishError}</p>}
 
+            {/* Approval Queue Filter & Search Toolbar */}
+            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {(
+                    [
+                      ['all', t.filterAll, drafts.length],
+                      ['pending_approval', t.filterPending, drafts.filter((d) => d.status === 'pending_approval').length],
+                      ['published', t.filterPublished, drafts.filter((d) => d.status === 'published').length],
+                      ['scheduled', t.filterScheduled, drafts.filter((d) => d.status === 'scheduled').length],
+                      ['cancelled', t.filterCancelled, drafts.filter((d) => d.status === 'cancelled').length],
+                    ] as const
+                  ).map(([key, label, count]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setDraftFilter(key)}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded border whitespace-nowrap shrink-0 transition-colors ${
+                        draftFilter === key
+                          ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {label} <span className="font-mono opacity-75">{count}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="relative sm:w-48 shrink-0">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={draftSearch}
+                    onChange={(e) => setDraftSearch(e.target.value)}
+                    placeholder={t.searchDraftsPlaceholder}
+                    className="w-full pl-8 pr-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Approval Queue List */}
-            <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 pt-2">
-              {drafts.map((post) => (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {filteredDrafts.length === 0 && (
+                <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">{t.noMatchingDrafts}</p>
+              )}
+              {filteredDrafts.map((post) => (
                 <div key={post.id} className="py-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -1357,63 +1953,92 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                     </div>
                   )}
 
-                  {/* Exact 5 Approval Buttons + Race Condition Simulation */}
-                  {post.status === 'pending_approval' && (
-                    <div className="flex flex-wrap gap-2 pt-1">
+                  {/* Exact 5 Approval Buttons + Copy + Delete + Race Condition Simulation */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {post.status === 'pending_approval' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={publishingPostId === post.id}
+                          onClick={() => void handleApprovePost(post.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-md whitespace-nowrap shrink-0"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{publishingPostId === post.id ? t.publishingBtn : t.approveBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPostId(post.id);
+                            setEditText(post.content);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>{t.editBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCancelPost(post.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-rose-300 text-rose-700 dark:text-rose-300 dark:border-rose-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md whitespace-nowrap shrink-0"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>{t.cancelBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSchedulingPostId(post.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
+                        >
+                          <CalendarClock className="w-3.5 h-3.5" />
+                          <span>{t.scheduleBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPost(post)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{t.previewBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDualRaceTest(post.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-md whitespace-nowrap shrink-0"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>{t.raceTestBtn}</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPost(post.id, post.content)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
+                    >
+                      {copiedPostId === post.id ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span className="text-emerald-600">{t.copiedPostBtn}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>{t.copyPostBtn}</span>
+                        </>
+                      )}
+                    </button>
+                    {post.status !== 'pending_approval' && (
                       <button
                         type="button"
-                        disabled={publishingPostId === post.id}
-                        onClick={() => void handleApprovePost(post.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-md whitespace-nowrap shrink-0"
+                        onClick={() => handleDeleteDraft(post.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md whitespace-nowrap shrink-0"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{publishingPostId === post.id ? t.publishingBtn : t.approveBtn}</span>
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{t.deleteDraftBtn}</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingPostId(post.id);
-                          setEditText(post.content);
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>{t.editBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCancelPost(post.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-rose-300 text-rose-700 dark:text-rose-300 dark:border-rose-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-md whitespace-nowrap shrink-0"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>{t.cancelBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSchedulingPostId(post.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
-                      >
-                        <CalendarClock className="w-3.5 h-3.5" />
-                        <span>{t.scheduleBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewPost(post)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap shrink-0"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>{t.previewBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDualRaceTest(post.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-md whitespace-nowrap shrink-0"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>{t.raceTestBtn}</span>
-                      </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1547,6 +2172,8 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
               </p>
             </div>
 
+            {renderGrowthChart(activeChannelStat?.history ?? [])}
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
               <div className="flex items-center gap-2">
                 <label
@@ -1567,6 +2194,9 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ botLanguage: next }),
                       });
+                      if (cloudUser?.emailVerified) {
+                        void saveSettingsToCloud({ botLanguage: next, selectedChannelId });
+                      }
                       pushAudit(`${t.reportLanguageLabel} ${t.langNames[next]}`);
                     } catch {
                       // Non-fatal

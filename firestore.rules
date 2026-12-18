@@ -1,0 +1,297 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helper primitives
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'suhtobinatillayev@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isWorkspaceOwner(userId) {
+      return isVerified()
+        && request.auth.uid == userId
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // Validation Blueprints (called on BOTH create and update; no existing()/diff() inside)
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == adminUid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role == 'admin'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'telegramOwnerId', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.displayName is string && data.displayName.size() <= 120
+        && (!('telegramOwnerId' in data) || data.telegramOwnerId is number)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConnectedChannel(data, userId) {
+      return data.keys().hasAll(['ownerId', 'chatId', 'title', 'canPostMessages', 'connected', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'chatId', 'title', 'username', 'canPostMessages', 'connected', 'connectedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.chatId is number
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 256
+        && isOptionalBoundedString(data, 'username', 128)
+        && data.canPostMessages is bool
+        && data.connected is bool
+        && isOptionalBoundedString(data, 'connectedAt', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDraftPost(data, userId) {
+      return data.keys().hasAll(['ownerId', 'postId', 'channelTitle', 'preset', 'content', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'postId', 'channelTitle', 'preset', 'topic', 'content', 'status', 'approvedBy', 'scheduledFor', 'telegramLink', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.postId is number
+        && data.channelTitle is string && data.channelTitle.size() >= 1 && data.channelTitle.size() <= 256
+        && data.preset is string && data.preset.size() >= 1 && data.preset.size() <= 64
+        && isOptionalBoundedString(data, 'topic', 500)
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 5000
+        && data.status in ['pending_approval', 'published', 'scheduled', 'cancelled']
+        && isOptionalBoundedString(data, 'approvedBy', 200)
+        && isOptionalBoundedString(data, 'scheduledFor', 64)
+        && isOptionalBoundedString(data, 'telegramLink', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLogEntry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'entryId', 'time', 'actor', 'action', 'status', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'entryId', 'time', 'actor', 'action', 'status', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.entryId is number
+        && data.time is string && data.time.size() >= 1 && data.time.size() <= 32
+        && data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 200
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 500
+        && data.status in ['success', 'denied']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll(['ownerId', 'role', 'content', 'scope', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'role', 'content', 'scope', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 6000
+        && data.scope in ['webchat', 'console']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserSetting(data, userId) {
+      return data.keys().hasAll(['ownerId', 'botLanguage', 'selectedChannelId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'botLanguage', 'selectedChannelId', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.botLanguage in ['uz', 'ru', 'en']
+        && data.selectedChannelId is string && data.selectedChannelId.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Trusted Admin Registry
+    match /admins/{adminUid} {
+      allow get: if isVerified() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin() && resource.data.role == 'admin';
+      allow create: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming(), adminUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming(), adminUid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'updatedAt']);
+      allow delete: if isBootstrappedAdmin() && isValidId(adminUid);
+    }
+
+    // Master Gate Workspace Root
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin() && resource.data.ownerId == resource.id;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && (isAdmin() || (
+          request.auth.uid == userId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'telegramOwnerId', 'updatedAt'])
+        ));
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // Saved Telegram Channels
+      match /channels/{channelId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(channelId) && (isWorkspaceOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(channelId)
+          && isValidConnectedChannel(incoming(), userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isWorkspaceOwner(userId) || isAdmin());
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(channelId)
+          && isValidConnectedChannel(incoming(), userId)
+          && (isAdmin() || (
+            isWorkspaceOwner(userId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().chatId == existing().chatId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'username', 'canPostMessages', 'connected', 'connectedAt', 'updatedAt'])
+          ));
+        allow delete: if isVerified() && isValidId(userId) && isValidId(channelId) && (isWorkspaceOwner(userId) || isAdmin());
+      }
+
+      // Draft Posts (Metadata only, no base64 images)
+      match /drafts/{draftId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(draftId) && (isWorkspaceOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(draftId)
+          && isValidDraftPost(incoming(), userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isWorkspaceOwner(userId) || isAdmin());
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(draftId)
+          && isValidDraftPost(incoming(), userId)
+          && (isAdmin() || (
+            isWorkspaceOwner(userId)
+            && existing().status in ['pending_approval', 'scheduled']
+            && incoming().ownerId == existing().ownerId
+            && incoming().postId == existing().postId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['content', 'topic', 'channelTitle', 'preset', 'updatedAt'])
+              || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'scheduledFor', 'telegramLink', 'channelTitle', 'updatedAt'])
+            )
+          ));
+        allow delete: if isVerified() && isValidId(userId) && isValidId(draftId) && (isWorkspaceOwner(userId) || isAdmin());
+      }
+
+      // Immutable Audit Logs
+      match /auditLogs/{logId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(logId) && (isWorkspaceOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidAuditLogEntry(incoming(), userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isWorkspaceOwner(userId) || isAdmin());
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(logId);
+      }
+
+      // AI Assistant Chat Messages
+      match /chatMessages/{msgId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(msgId) && (isWorkspaceOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidChatMessage(incoming(), userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isWorkspaceOwner(userId) || isAdmin());
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(msgId) && (isWorkspaceOwner(userId) || isAdmin());
+      }
+
+      // User Studio Settings
+      match /settings/{settingId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(settingId) && (isWorkspaceOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidUserSetting(incoming(), userId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isWorkspaceOwner(userId) || isAdmin());
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidUserSetting(incoming(), userId)
+          && (isAdmin() || (
+            isWorkspaceOwner(userId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['botLanguage', 'selectedChannelId', 'updatedAt'])
+          ));
+        allow delete: if isVerified() && isValidId(userId) && isValidId(settingId) && (isWorkspaceOwner(userId) || isAdmin());
+      }
+    }
+  }
+}
