@@ -202,6 +202,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     cloudUser,
     cloudBusy,
     cloudError,
+    cloudErrorCode,
     lastSyncedAt,
     connectCloudDb,
     disconnectCloudDb,
@@ -216,6 +217,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     loadSettingsFromCloud,
   } = useCloudSync(authUser.id);
   const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
+  const [domainCopied, setDomainCopied] = useState<boolean>(false);
   const [stopAll, setStopAll] = useState<boolean>(false);
   const [ownersList, setOwnersList] = useState<DetectedOwnerProfile[]>([{ ...authUser, isSelf: true }]);
   const [newOwnerIdInput, setNewOwnerIdInput] = useState<string>('');
@@ -1397,7 +1399,46 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                   : t.cloudDbDisconnectedDesc}
               </p>
               {cloudError && (
-                <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5 break-words">{cloudError}</p>
+                <div className="mt-1.5 space-y-1.5">
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400 break-words">{cloudError}</p>
+                  {cloudErrorCode === 'unauthorized-domain' && typeof window !== 'undefined' && (
+                    <div className="p-2.5 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-2 text-[11px] text-amber-900 dark:text-amber-200">
+                      <p>
+                        100% bepul tuzatish: quyidagi domenni Firebase <strong>Authentication → Settings → Authorized domains → Add domain</strong> bo‘limiga qo‘shing:
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 font-mono text-[11px] text-slate-900 dark:text-slate-100 break-all">
+                          {window.location.hostname}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              void navigator.clipboard.writeText(window.location.hostname);
+                              setDomainCopied(true);
+                              setTimeout(() => setDomainCopied(false), 1800);
+                            } catch {
+                              // Ignore clipboard errors
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 font-semibold text-slate-800 dark:text-slate-100 hover:bg-amber-100 dark:hover:bg-amber-950"
+                        >
+                          {domainCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                          <span>{domainCopied ? 'Nusxalandi' : 'Nusxalash'}</span>
+                        </button>
+                        <a
+                          href="https://console.firebase.google.com/project/nexusai-fd84b/authentication/settings"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+                        >
+                          <span>Firebase Settings</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>

@@ -68,6 +68,7 @@ export function useCloudSync(telegramOwnerId: number) {
   const [cloudReady, setCloudReady] = useState<boolean>(false);
   const [cloudBusy, setCloudBusy] = useState<boolean>(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudErrorCode, setCloudErrorCode] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   const ensureWorkspaceRoot = useCallback(
@@ -121,6 +122,7 @@ export function useCloudSync(telegramOwnerId: number) {
   const connectCloudDb = useCallback(async () => {
     setCloudBusy(true);
     setCloudError(null);
+    setCloudErrorCode(null);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       if (!cred.user.emailVerified) {
@@ -134,7 +136,21 @@ export function useCloudSync(telegramOwnerId: number) {
       return cred.user;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('popup-closed-by-user')) {
+        return null;
+      }
+      if (msg.includes('unauthorized-domain')) {
+        setCloudErrorCode('unauthorized-domain');
+        setCloudError(
+          'Ushbu domen Firebase ruxsat berilgan domenlar ro‘yxatiga qo‘shilmagan (100% bepul sozlanadi).'
+        );
+      } else if (msg.includes('popup-blocked')) {
+        setCloudErrorCode('popup-blocked');
+        setCloudError(
+          'Brauzer Google kirish oynasini blokladi. Pop-up ruxsatini yoqing va qayta urinib ko‘ring.'
+        );
+      } else {
+        setCloudErrorCode('other');
         setCloudError(msg);
       }
       return null;
@@ -146,6 +162,7 @@ export function useCloudSync(telegramOwnerId: number) {
   const disconnectCloudDb = useCallback(async () => {
     setCloudBusy(true);
     setCloudError(null);
+    setCloudErrorCode(null);
     try {
       await signOut(auth);
       setCloudUser(null);
@@ -453,6 +470,7 @@ export function useCloudSync(telegramOwnerId: number) {
     cloudReady,
     cloudBusy,
     cloudError,
+    cloudErrorCode,
     lastSyncedAt,
     connectCloudDb,
     disconnectCloudDb,
