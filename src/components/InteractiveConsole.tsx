@@ -5,16 +5,13 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
-  Cloud,
   Copy,
-  Database,
   ExternalLink,
   Eye,
   Image as ImageIcon,
   ImageOff,
   Link2,
   Lock,
-  LogOut,
   Mic,
   Pencil,
   Radio,
@@ -31,7 +28,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { I18N, type AppLang, type Translations } from '../i18n';
-import { useCloudSync } from '../hooks/useCloudSync';
 import type { AuthOwnerProfile } from './LockScreen';
 
 interface ConnectedChannel {
@@ -198,26 +194,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   t,
 }) => {
   const actor: ActorRole = authUser.role === 'stranger' ? 'owner1' : authUser.role;
-  const {
-    cloudUser,
-    cloudBusy,
-    cloudError,
-    cloudErrorCode,
-    lastSyncedAt,
-    connectCloudDb,
-    disconnectCloudDb,
-    loadChannelsFromCloud,
-    saveChannelToCloud,
-    removeChannelFromCloud,
-    loadDraftsFromCloud,
-    saveDraftToCloud,
-    deleteDraftFromCloud,
-    addAuditToCloud,
-    saveSettingsToCloud,
-    loadSettingsFromCloud,
-  } = useCloudSync(authUser.id);
-  const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
-  const [domainCopied, setDomainCopied] = useState<boolean>(false);
   const [stopAll, setStopAll] = useState<boolean>(false);
   const [ownersList, setOwnersList] = useState<DetectedOwnerProfile[]>([{ ...authUser, isSelf: true }]);
   const [newOwnerIdInput, setNewOwnerIdInput] = useState<string>('');
@@ -428,9 +404,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     const now = new Date().toTimeString().slice(0, 5);
     const entry: AuditEntry = { id: Date.now(), time: now, actor: actorLabel, action, status };
     setAuditLogs((prev) => [entry, ...prev.slice(0, 7)]);
-    if (cloudUser?.emailVerified) {
-      void addAuditToCloud(entry);
-    }
   };
 
   const authFetch = useCallback(
@@ -545,12 +518,10 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       const data = await parseApiJson<{ channels?: ConnectedChannel[] }>(res);
       let serverList = res.ok && Array.isArray(data.channels) ? data.channels : [];
       const localBackup = readChannelsBackup();
-      const cloudList = cloudUser?.emailVerified ? await loadChannelsFromCloud() : [];
 
-      // Merge local backup + Firestore cloud + server list
+      // Merge local backup + server list so saved channels never vanish across restarts
       const mergedMap = new Map<number, ConnectedChannel>();
       for (const ch of localBackup) mergedMap.set(ch.chatId, ch);
-      for (const ch of cloudList) mergedMap.set(ch.chatId, ch);
       for (const ch of serverList) mergedMap.set(ch.chatId, ch);
       const mergedAll = Array.from(mergedMap.values());
 
@@ -574,16 +545,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
         }
       }
 
-      // Push any channels missing in Firestore up to the cloud DB
-      if (cloudUser?.emailVerified) {
-        const missingInCloud = mergedAll.filter(
-          (ch) => !cloudList.some((c) => c.chatId === ch.chatId)
-        );
-        for (const ch of missingInCloud) {
-          void saveChannelToCloud(ch);
-        }
-      }
-
       const finalMap = new Map<number, ConnectedChannel>();
       for (const ch of mergedAll) finalMap.set(ch.chatId, ch);
       for (const ch of serverList) finalMap.set(ch.chatId, ch);
@@ -603,57 +564,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     } catch {
       // Preserve existing channels on transient error
     }
-  }, [
-    authFetch,
-    readChannelsBackup,
-    saveChannelsBackup,
-    refreshOverview,
-    cloudUser,
-    loadChannelsFromCloud,
-    saveChannelToCloud,
-  ]);
-
-  const syncAllWithCloud = useCallback(async () => {
-    if (!cloudUser?.emailVerified) return;
-    setCloudSyncing(true);
-    try {
-      await refreshChannels();
-      const cloudDrafts = await loadDraftsFromCloud();
-      if (cloudDrafts.length > 0) {
-        setDrafts((prev) => {
-          const map = new Map<number, DraftPost>();
-          for (const cd of cloudDrafts) {
-            const localMatch = prev.find((p) => p.id === cd.id);
-            map.set(cd.id, {
-              ...cd,
-              imageDataUrl: localMatch?.imageDataUrl ?? null,
-              includeImage: localMatch?.includeImage ?? false,
-              imageLoading: false,
-            });
-          }
-          for (const local of prev) {
-            if (!map.has(local.id)) map.set(local.id, local);
-          }
-          return Array.from(map.values()).sort((a, b) => b.id - a.id);
-        });
-      }
-      const cloudSettings = await loadSettingsFromCloud();
-      if (cloudSettings?.botLanguage) {
-        setBotLang(cloudSettings.botLanguage);
-      }
-      if (cloudSettings?.selectedChannelId) {
-        setSelectedChannelId((prev) => prev || cloudSettings.selectedChannelId || '');
-      }
-    } finally {
-      setCloudSyncing(false);
-    }
-  }, [cloudUser, refreshChannels, loadDraftsFromCloud, loadSettingsFromCloud]);
-
-  useEffect(() => {
-    if (cloudUser?.emailVerified) {
-      void syncAllWithCloud();
-    }
-  }, [cloudUser, syncAllWithCloud]);
+  }, [authFetch, readChannelsBackup, saveChannelsBackup, refreshOverview]);
 
   const handleConnectChannel = async () => {
     const identifier = channelInput.trim();
@@ -686,10 +597,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       setChannelInput('');
       setChannelNotice(t.channelSavedToast);
       pushAudit(`${t.connectedBadgePrefix} ${connected.title} (${connected.chatId})`);
-      if (cloudUser?.emailVerified) {
-        void saveChannelToCloud(connected);
-        void saveSettingsToCloud({ botLanguage: botLang, selectedChannelId: String(connected.chatId) });
-      }
       void refreshOverview();
     } catch (err) {
       setChannelError(err instanceof Error ? err.message : 'Error');
@@ -715,9 +622,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     });
     setChannelNotice(t.channelRemovedToast);
     pushAudit(`- Kanal: ${chatId}`);
-    if (cloudUser?.emailVerified) {
-      void removeChannelFromCloud(chatId);
-    }
     void refreshOverview();
   };
 
@@ -735,9 +639,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const handleDeleteDraft = (postId: number) => {
     setDrafts((prev) => prev.filter((d) => d.id !== postId));
     pushAudit(`- Draft #${postId}`);
-    if (cloudUser?.emailVerified) {
-      void deleteDraftFromCloud(postId);
-    }
   };
 
   useEffect(() => {
@@ -872,9 +773,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       };
       setDrafts((prev) => [newPost, ...prev]);
       pushAudit(`Post #${newPost.id} (${t.statusPending})`);
-      if (cloudUser?.emailVerified) {
-        void saveDraftToCloud(newPost, 'edit');
-      }
 
       if (withImage) {
         void generateImageForDraft(newPostId, effectiveTopic, data.content, preset);
@@ -935,9 +833,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       setDrafts((prev) =>
         prev.map((d) => (d.id === postId ? publishedDraft : d))
       );
-      if (cloudUser?.emailVerified) {
-        void saveDraftToCloud(publishedDraft, 'status');
-      }
       pushAudit(`Post #${postId} → ${data.channelTitle || selectedChannelId}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Error';
@@ -963,21 +858,13 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
 
   const handleCancelPost = (postId: number) => {
     if (!guardOwner()) return;
-    const target = drafts.find((d) => d.id === postId);
     setDrafts((prev) => prev.map((d) => (d.id === postId ? { ...d, status: 'cancelled' } : d)));
-    if (target && cloudUser?.emailVerified) {
-      void saveDraftToCloud({ ...target, status: 'cancelled' }, 'status');
-    }
     pushAudit(`Post #${postId}: ${t.statusCancelled}`);
   };
 
   const handleSaveEdit = (postId: number) => {
     if (!guardOwner()) return;
-    const target = drafts.find((d) => d.id === postId);
     setDrafts((prev) => prev.map((d) => (d.id === postId ? { ...d, content: editText } : d)));
-    if (target && cloudUser?.emailVerified) {
-      void saveDraftToCloud({ ...target, content: editText }, 'edit');
-    }
     setEditingPostId(null);
     pushAudit(`Post #${postId}: ${t.editBtn}`);
   };
@@ -1027,9 +914,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       setDrafts((prev) =>
         prev.map((d) => (d.id === postId ? scheduledDraft : d))
       );
-      if (cloudUser?.emailVerified) {
-        void saveDraftToCloud(scheduledDraft, 'status');
-      }
       setSchedulingPostId(null);
       pushAudit(`Post #${postId} → ${finalTime} (${data.channelTitle || selectedChannelId})`);
     } catch (err) {
@@ -1375,109 +1259,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             {t.groqMissingPrefix} <code className="font-mono">GROQ_API_KEY</code> {t.groqMissingSuffix}
           </div>
         )}
-
-        {/* Firebase Firestore Cloud DB Sync Bar */}
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-start sm:items-center gap-2 min-w-0">
-            {cloudUser ? (
-              <Cloud className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
-            ) : (
-              <Database className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5 sm:mt-0" />
-            )}
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap text-xs font-semibold text-slate-900 dark:text-white">
-                <span>{t.cloudDbTitle}</span>
-                {cloudUser?.email && (
-                  <span className="font-mono text-[11px] font-normal text-emerald-600 dark:text-emerald-400 truncate max-w-[220px]">
-                    {cloudUser.email}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {cloudUser
-                  ? `${t.cloudDbConnectedDesc}${lastSyncedAt ? ` (${t.cloudDbSyncedPrefix} ${lastSyncedAt})` : ''}`
-                  : t.cloudDbDisconnectedDesc}
-              </p>
-              {cloudError && (
-                <div className="mt-1.5 space-y-1.5">
-                  <p className="text-[11px] text-rose-600 dark:text-rose-400 break-words">{cloudError}</p>
-                  {cloudErrorCode === 'unauthorized-domain' && typeof window !== 'undefined' && (
-                    <div className="p-2.5 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-2 text-[11px] text-amber-900 dark:text-amber-200">
-                      <p>
-                        100% bepul tuzatish: quyidagi domenni Firebase <strong>Authentication → Settings → Authorized domains → Add domain</strong> bo‘limiga qo‘shing:
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <code className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 font-mono text-[11px] text-slate-900 dark:text-slate-100 break-all">
-                          {window.location.hostname}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            try {
-                              void navigator.clipboard.writeText(window.location.hostname);
-                              setDomainCopied(true);
-                              setTimeout(() => setDomainCopied(false), 1800);
-                            } catch {
-                              // Ignore clipboard errors
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-800 font-semibold text-slate-800 dark:text-slate-100 hover:bg-amber-100 dark:hover:bg-amber-950"
-                        >
-                          {domainCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                          <span>{domainCopied ? 'Nusxalandi' : 'Nusxalash'}</span>
-                        </button>
-                        <a
-                          href="https://console.firebase.google.com/project/nexusai-fd84b/authentication/settings"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold"
-                        >
-                          <span>Firebase Settings</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {cloudUser ? (
-              <>
-                <button
-                  type="button"
-                  disabled={cloudSyncing || cloudBusy}
-                  onClick={() => void syncAllWithCloud()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60 rounded-md hover:bg-emerald-100 dark:hover:bg-emerald-950 disabled:opacity-50 whitespace-nowrap"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
-                  <span>{t.cloudDbSyncBtn}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={cloudBusy}
-                  onClick={() => void disconnectCloudDb()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md whitespace-nowrap"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{t.cloudDbDisconnectBtn}</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={cloudBusy}
-                onClick={() => void connectCloudDb()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md whitespace-nowrap"
-              >
-                <Database className="w-3.5 h-3.5" />
-                <span>{t.cloudDbConnectBtn}</span>
-              </button>
-            )}
-          </div>
-        </div>
       </div>
 
       {/* Main 2-Column Interactive Studio */}
@@ -2235,9 +2016,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ botLanguage: next }),
                       });
-                      if (cloudUser?.emailVerified) {
-                        void saveSettingsToCloud({ botLanguage: next, selectedChannelId });
-                      }
                       pushAudit(`${t.reportLanguageLabel} ${t.langNames[next]}`);
                     } catch {
                       // Non-fatal

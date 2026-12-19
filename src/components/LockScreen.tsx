@@ -39,6 +39,20 @@ interface LockScreenProps {
   onAuthenticated: (token: string, user: AuthOwnerProfile) => void;
 }
 
+async function parseJsonSafe<T>(res: Response): Promise<T> {
+  const raw = await res.text();
+  if (!raw) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new Error(
+      `Server bilan aloqa o‘rnatilmoqda yoki vaqtinchalik xatolik (HTTP ${res.status}). Birozdan so‘ng qayta urinib ko‘ring.`
+    );
+  }
+}
+
 export const LockScreen: React.FC<LockScreenProps> = ({
   lang,
   onLangChange,
@@ -65,11 +79,11 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     const timer = setInterval(async () => {
       try {
         const res = await fetch(`/api/auth/poll-request?requestId=${encodeURIComponent(requestId)}`);
-        const data = (await res.json()) as {
+        const data = await parseJsonSafe<{
           status?: 'pending' | 'approved' | 'denied' | 'expired';
           token?: string;
           currentUser?: AuthOwnerProfile;
-        };
+        }>(res);
         if (!active) return;
         if (data.status === 'approved' && data.token && data.currentUser) {
           onAuthenticated(data.token, data.currentUser);
@@ -110,7 +124,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ telegramId: numId }),
       });
-      const data = (await res.json()) as { ok?: boolean; requestId?: string; error?: string };
+      const data = await parseJsonSafe<{ ok?: boolean; requestId?: string; error?: string }>(res);
       if (!res.ok || !data.requestId) {
         if (res.status === 403 || res.status === 401) {
           throw new Error(t.accessDeniedTitle);
@@ -138,12 +152,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ requestId, code: codeInput.trim() }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonSafe<{
         ok?: boolean;
         token?: string;
         currentUser?: AuthOwnerProfile;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.token || !data.currentUser) {
         throw new Error(data.error || t.accessDeniedTitle);
       }
@@ -172,12 +186,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ telegramId: numId }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonSafe<{
         ok?: boolean;
         token?: string;
         currentUser?: AuthOwnerProfile;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.token || !data.currentUser) {
         throw new Error(data.error || t.accessDeniedTitle);
       }

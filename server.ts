@@ -3918,31 +3918,44 @@ async function startServer() {
     };
     pendingAuthRequests.set(requestId, pendingObj);
 
-    const msgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: telegramId,
-        text:
-          `🔐 <b>NEXUS AI MANAGER — Kirish tasdiqlovi</b>\n\n` +
-          `Kod: <code>${code}</code>\n` +
-          `Yoki quyidagi tugma orqali tasdiqlang:`,
-        parse_mode: 'HTML',
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: '✅ Tasdiqlash', callback_data: `auth_ok:${requestId}` },
-              { text: '❌ Men emasman', callback_data: `auth_deny:${requestId}` },
-            ],
-          ],
-        },
-      }),
-    });
-    const msgJson = (await msgRes.json()) as {
+    let msgJson: {
       ok: boolean;
       description?: string;
       result?: { message_id?: number };
     };
+    try {
+      const msgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: telegramId,
+          text:
+            `🔐 <b>NEXUS AI MANAGER — Kirish tasdiqlovi</b>\n\n` +
+            `Kod: <code>${code}</code>\n` +
+            `Yoki quyidagi tugma orqali tasdiqlang:`,
+          parse_mode: 'HTML',
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '✅ Tasdiqlash', callback_data: `auth_ok:${requestId}` },
+                { text: '❌ Men emasman', callback_data: `auth_deny:${requestId}` },
+              ],
+            ],
+          },
+        }),
+      });
+      const rawText = await msgRes.text();
+      msgJson = rawText
+        ? (JSON.parse(rawText) as { ok: boolean; description?: string; result?: { message_id?: number } })
+        : { ok: false, description: `Telegram HTTP ${msgRes.status}` };
+    } catch (err) {
+      pendingAuthRequests.delete(requestId);
+      const errMsg = err instanceof Error ? err.message : 'Telegram server xatosi';
+      res.status(502).json({
+        error: `Telegram bilan bog‘lanishda xatolik: ${errMsg}. Qayta urinib ko‘ring.`,
+      });
+      return;
+    }
     if (!msgJson.ok) {
       pendingAuthRequests.delete(requestId);
       const botHint = cachedBotUsername ? ` (@${cachedBotUsername})` : '';
@@ -4782,8 +4795,9 @@ async function startServer() {
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`NEXUS AI MANAGER console listening on http://localhost:${PORT}`);
+  const HOST = process.env.IP?.trim() || process.env.HOST?.trim() || '0.0.0.0';
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`NEXUS AI MANAGER console listening on http://${HOST}:${PORT}`);
   });
 }
 

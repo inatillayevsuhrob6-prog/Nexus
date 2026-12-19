@@ -206,13 +206,6 @@ export interface Translations {
     noMatchingDrafts: string;
     quickTemplatesLabel: string;
     quickTemplates: Array<{ label: string; topic: string; preset: string }>;
-    cloudDbTitle: string;
-    cloudDbDisconnectedDesc: string;
-    cloudDbConnectedDesc: string;
-    cloudDbConnectBtn: string;
-    cloudDbDisconnectBtn: string;
-    cloudDbSyncBtn: string;
-    cloudDbSyncedPrefix: string;
   };
   codebase: {
     searchPlaceholder: string;
@@ -479,13 +472,6 @@ export const I18N: Record<AppLang, Translations> = {
         { label: 'Reklama e’lon', topic: 'Xizmat yoki mahsulotimiz uchun ishonchli va sotuvchi e’lon matni', preset: 'ad' },
         { label: 'Qiziqarli fakt', topic: 'Kundalik hayotda ko‘pchilik bilmaydigan qiziqarli ilmiy faktlar', preset: 'fact' },
       ],
-      cloudDbTitle: 'Bulutli Ma’lumotlar Bazasi (Firestore)',
-      cloudDbDisconnectedDesc: 'Kanallar, postlar va sozlamalarni doimiy saqlash uchun Google orqali ulang.',
-      cloudDbConnectedDesc: 'Kanallar va ma’lumotlar bulutda saqlanadi hamda serverga avtomatik uzatiladi.',
-      cloudDbConnectBtn: 'Bazaga ulash (Google)',
-      cloudDbDisconnectBtn: 'Chiqish',
-      cloudDbSyncBtn: 'Sinxronlash',
-      cloudDbSyncedPrefix: 'Oxirgi sinxronlash:',
     },
     codebase: {
       searchPlaceholder: 'Fayl qidirish...',
@@ -751,13 +737,6 @@ export const I18N: Record<AppLang, Translations> = {
         { label: 'Рекламный пост', topic: 'Продающее и убедительное объявление о продукте или услуге', preset: 'ad' },
         { label: 'Интересный факт', topic: 'Удивительные научные факты, о которых многие не знают', preset: 'fact' },
       ],
-      cloudDbTitle: 'Облачная база данных (Firestore)',
-      cloudDbDisconnectedDesc: 'Подключите Google, чтобы каналы, посты и настройки сохранялись навсегда.',
-      cloudDbConnectedDesc: 'Каналы и данные хранятся в облаке и автоматически передаются серверу.',
-      cloudDbConnectBtn: 'Подключить (Google)',
-      cloudDbDisconnectBtn: 'Выйти',
-      cloudDbSyncBtn: 'Синхронизировать',
-      cloudDbSyncedPrefix: 'Синхронизировано:',
     },
     codebase: {
       searchPlaceholder: 'Поиск файла...',
@@ -1023,13 +1002,6 @@ export const I18N: Record<AppLang, Translations> = {
         { label: 'Promo post', topic: 'Clear and trustworthy promotional announcement for a product or service', preset: 'ad' },
         { label: 'Fun fact', topic: 'Surprising science facts most people have never heard before', preset: 'fact' },
       ],
-      cloudDbTitle: 'Cloud Database (Firestore)',
-      cloudDbDisconnectedDesc: 'Connect Google to persist channels, drafts, and settings across restarts.',
-      cloudDbConnectedDesc: 'Channels and data are stored in the cloud and auto-synced to the bot server.',
-      cloudDbConnectBtn: 'Connect (Google)',
-      cloudDbDisconnectBtn: 'Sign out',
-      cloudDbSyncBtn: 'Sync now',
-      cloudDbSyncedPrefix: 'Last synced:',
     },
     codebase: {
       searchPlaceholder: 'Search files...',
