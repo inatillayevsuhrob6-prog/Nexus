@@ -78,7 +78,7 @@ const WATERMARK_DOMAIN_RE =
   /shutterstock|dreamstime|alamy|istockphoto|depositphotos|123rf|gettyimages|vecteezy|stockcake|stockadobe|adobe\.com|bigstock|megapixl|canstockphoto|agefotostock|colourbox|eyeem/i;
 
 const WIKIMEDIA_USER_AGENT =
-  'NexusAIManager/1.0 (https://nexus-1nns.onrender.com; mailto:dev@nexus.local)';
+  'NexusAIManager/1.0 (https://rex.alwaysdata.net/; mailto:dev@nexus.local)';
 
 const NON_TOPIC_PHOTO_RE =
   /\b(diagram|flowchart|schematic|chart|graph|map of|coat of arms|flag of|logo|icon|emblem|seal|signature|screenshot|infobox|wikipedia|blank page|grave|tombstone|memorial|obituary|stamp|coin|certificate|nsfw|nude|lingerie|latex|bikini|fetish|porn|xxx|erotic|efta\d+|nara\b|subpoena|indictment|crime scene|police evidence|mug shot)\b/i;
@@ -194,7 +194,7 @@ async function fetchValidImageDataUrl(
   try {
     const imgRes = await fetch(imgUrl, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; NexusAIManager/1.0; +https://nexus-1nns.onrender.com)',
+        'User-Agent': 'Mozilla/5.0 (compatible; NexusAIManager/1.0; +https://rex.alwaysdata.net/)',
         ...extraHeaders,
       },
       signal: AbortSignal.timeout(timeoutMs),
@@ -1385,6 +1385,38 @@ function revokeOwnerSessionToken(token: string): void {
   saveRuntimeChannels();
 }
 
+function syncPendingAuthFromDisk(requestId: string): PendingOtpRequest | undefined {
+  if (!requestId) return undefined;
+  try {
+    const candidates = [RUNTIME_STATE_FILE, RUNTIME_STATE_BACKUP_FILE];
+    for (const filePath of candidates) {
+      if (!fs.existsSync(filePath)) continue;
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+        pendingAuthRequests?: PendingOtpRequest[];
+      };
+      if (!Array.isArray(raw.pendingAuthRequests)) continue;
+      const found = raw.pendingAuthRequests.find((r) => r && r.requestId === requestId);
+      if (found) {
+        const current = pendingAuthRequests.get(requestId);
+        if (
+          !current ||
+          found.approvedViaTelegram ||
+          found.deniedViaTelegram ||
+          found.completed ||
+          (!current.approvedViaTelegram && !current.deniedViaTelegram && !current.completed)
+        ) {
+          pendingAuthRequests.set(requestId, found);
+          return found;
+        }
+        return current;
+      }
+    }
+  } catch {
+    // Ignore transient read/parse errors
+  }
+  return pendingAuthRequests.get(requestId);
+}
+
 async function finalizeAuthTelegramMessage(
   token: string,
   opts: { chatId?: number; messageId?: number; text?: string }
@@ -1538,7 +1570,7 @@ function getWebAppUrl(): string {
   return (
     (rawWebAppEnv && rawWebAppEnv !== 'MY_APP_URL' ? rawWebAppEnv : null) ||
     rawRenderEnv ||
-    'https://nexus-1nns.onrender.com'
+    'https://rex.alwaysdata.net/'
   );
 }
 
@@ -2714,9 +2746,10 @@ function isOwnAppHost(urlString: string, pageTitle: string): boolean {
   try {
     const host = new URL(urlString).hostname.toLowerCase();
     const candidates = [
+      process.env.WEB_APP_URL,
       process.env.RENDER_EXTERNAL_URL,
       process.env.APP_URL,
-      'https://nexus-1nns.onrender.com',
+      'https://rex.alwaysdata.net/',
     ]
       .filter(Boolean)
       .map((u) => {
@@ -3089,13 +3122,13 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
 
               if (cbData.startsWith('auth_ok:')) {
                 const reqId = cbData.slice('auth_ok:'.length);
-                const reqItem = pendingAuthRequests.get(reqId);
+                const reqItem = pendingAuthRequests.get(reqId) ?? syncPendingAuthFromDisk(reqId);
                 if (!reqItem) {
                   await tgCall('answerCallbackQuery', {
                     callback_query_id: cb.id,
-                    text: '✅ Kirish yakunlangan.',
+                    text: '⚠️ Bu so‘rov boshqa serverga tegishli (eski Render/previewni o‘chiring). 6 xonali kodni saytga kiriting.',
+                    show_alert: true,
                   });
-                  await finalizeAuthTelegramMessage(token, { chatId, messageId });
                 } else if (reqItem.completed && reqItem.completedStatus === 'approved') {
                   await tgCall('answerCallbackQuery', {
                     callback_query_id: cb.id,
@@ -3110,6 +3143,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                   await tgCall('answerCallbackQuery', {
                     callback_query_id: cb.id,
                     text: '⏳ Muddati tugagan. Saytdan yangi kod oling.',
+                    show_alert: true,
                   });
                   await finalizeAuthTelegramMessage(token, { chatId, messageId });
                 } else {
@@ -3130,8 +3164,16 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
 
               if (cbData.startsWith('auth_deny:')) {
                 const reqId = cbData.slice('auth_deny:'.length);
-                const reqItem = pendingAuthRequests.get(reqId);
-                if (reqItem && reqItem.telegramId === cb.from.id && !reqItem.completed) {
+                const reqItem = pendingAuthRequests.get(reqId) ?? syncPendingAuthFromDisk(reqId);
+                if (!reqItem) {
+                  await tgCall('answerCallbackQuery', {
+                    callback_query_id: cb.id,
+                    text: '⚠️ Bu so‘rov boshqa serverga tegishli.',
+                    show_alert: true,
+                  });
+                  continue;
+                }
+                if (reqItem.telegramId === cb.from.id && !reqItem.completed) {
                   reqItem.deniedViaTelegram = true;
                   reqItem.completed = true;
                   reqItem.completedStatus = 'denied';
@@ -3975,7 +4017,7 @@ async function startServer() {
   app.post('/api/auth/verify-code', async (req: Request, res: Response) => {
     const requestId = String(req.body?.requestId ?? '').trim();
     const code = String(req.body?.code ?? '').trim();
-    const pending = pendingAuthRequests.get(requestId);
+    const pending = syncPendingAuthFromDisk(requestId) ?? pendingAuthRequests.get(requestId);
     if (!pending || pending.completed || pending.expiresAt <= Date.now()) {
       res.status(400).json({ error: 'Tasdiqlash so‘rovi topilmadi yoki muddati tugagan.' });
       return;
@@ -4028,7 +4070,7 @@ async function startServer() {
 
   app.get('/api/auth/poll-request', async (req: Request, res: Response) => {
     const requestId = String(req.query.requestId ?? '').trim();
-    const pending = pendingAuthRequests.get(requestId);
+    const pending = syncPendingAuthFromDisk(requestId) ?? pendingAuthRequests.get(requestId);
     if (!pending || pending.expiresAt <= Date.now()) {
       res.json({ status: 'expired' });
       return;
