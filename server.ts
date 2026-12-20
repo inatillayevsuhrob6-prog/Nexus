@@ -1278,6 +1278,7 @@ const ownerBotStartedMap = new Map<number, boolean>();
 const strangerNoticeSent = new Set<number>();
 const ownerHistories = new Map<number, Array<{ role: 'user' | 'assistant'; content: string }>>();
 let lastDailyMorningReportDate: string | null = null;
+let dailyMorningReportInFlight = false;
 let globalStopAll = false;
 let botLanguage: BotLang = 'uz';
 let cachedBotUsername: string | null = null;
@@ -1589,6 +1590,16 @@ function getTashkentClock(): { dateStr: string; hour: number; minute: number } {
   const hour = Number(get('hour')) % 24;
   const minute = Number(get('minute'));
   return { dateStr, hour, minute };
+}
+
+function readLastDailyReportDateFromDisk(): string | null {
+  for (const filePath of [RUNTIME_STATE_FILE, RUNTIME_STATE_BACKUP_FILE]) {
+    const raw = parseRuntimeStateObject(filePath);
+    if (raw && typeof raw.lastDailyMorningReportDate === 'string' && raw.lastDailyMorningReportDate) {
+      return raw.lastDailyMorningReportDate;
+    }
+  }
+  return lastDailyMorningReportDate;
 }
 
 function parseRuntimeStateObject(filePath: string): {
@@ -2183,29 +2194,20 @@ async function connectChannelByIdentifier(
   connectedChannels.set(ch.chatId, ch);
 
   // Immediately capture a real subscriber snapshot so 07:00 reports and website charts have data
-  try {
-    const mcRes = await fetch(`https://api.telegram.org/bot${token}/getChatMemberCount`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: ch.chatId }),
-    });
-    const mcData = (await mcRes.json()) as { ok: boolean; result?: number };
-    if (mcData.ok && typeof mcData.result === 'number') {
-      const { dateStr } = getTashkentClock();
-      const totalBotPosts = channelPostCounts.get(ch.chatId) ?? 0;
-      const existingHist = [...(channelStatsHistory.get(ch.chatId) ?? [])];
-      const todayIdx = existingHist.findIndex((p) => p.date === dateStr);
-      const point: ChartPoint = {
-        date: dateStr,
-        subscribers: mcData.result,
-        postsPublished: totalBotPosts,
-      };
-      if (todayIdx >= 0) existingHist[todayIdx] = point;
-      else existingHist.push(point);
-      channelStatsHistory.set(ch.chatId, existingHist.slice(-30));
-    }
-  } catch {
-    // Non-fatal snapshot failure
+  const liveCount = await fetchTelegramChannelMemberCount(token, ch);
+  if (typeof liveCount === 'number' && liveCount > 0) {
+    const { dateStr } = getTashkentClock();
+    const totalBotPosts = channelPostCounts.get(ch.chatId) ?? 0;
+    const existingHist = [...(channelStatsHistory.get(ch.chatId) ?? [])];
+    const todayIdx = existingHist.findIndex((p) => p.date === dateStr);
+    const point: ChartPoint = {
+      date: dateStr,
+      subscribers: liveCount,
+      postsPublished: totalBotPosts,
+    };
+    if (todayIdx >= 0) existingHist[todayIdx] = point;
+    else existingHist.push(point);
+    channelStatsHistory.set(ch.chatId, existingHist.slice(-30));
   }
 
   saveRuntimeChannels();
@@ -2317,42 +2319,66 @@ async function sendTelegramPhoto(
   };
 }
 
+async function fetchTelegramChannelMemberCount(
+  token: string,
+  channel: Pick<ConnectedChannel, 'chatId' | 'username' | 'title'>
+): Promise<number | null> {
+  const cleanUsername = channel.username ? `@${channel.username.replace(/^@/, '')}` : null;
+  const targets: Array<number | string> = [channel.chatId];
+  if (cleanUsername) targets.push(cleanUsername);
+
+  let lastErr = '';
+  for (const target of targets) {
+    try {
+      const mcRes = await fetch(`https://api.telegram.org/bot${token}/getChatMemberCount`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: target }),
+        signal: AbortSignal.timeout(8000),
+      });
+      const mcData = (await mcRes.json()) as { ok?: boolean; result?: number; description?: string };
+      if (mcData.ok && typeof mcData.result === 'number' && mcData.result >= 0) {
+        return mcData.result;
+      }
+      lastErr = mcData.description || `HTTP ${mcRes.status}`;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : 'network error';
+    }
+  }
+
+  console.warn(
+    `[CHANNEL STATS] getChatMemberCount failed for "${channel.title}" (${channel.chatId}${cleanUsername ? ` / ${cleanUsername}` : ''}): ${lastErr}`
+  );
+  return null;
+}
+
 async function buildChannelReportChart(
   token: string,
   channel: ConnectedChannel,
   lang: BotLang = botLanguage
 ): Promise<{ png: Buffer; caption: string; subscribers: number; delta: number }> {
-  let subscribers = 0;
-  try {
-    const mcRes = await fetch(`https://api.telegram.org/bot${token}/getChatMemberCount`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: channel.chatId }),
-    });
-    const mcData = (await mcRes.json()) as { ok: boolean; result?: number };
-    if (mcData.ok && typeof mcData.result === 'number') {
-      subscribers = mcData.result;
-    }
-  } catch {
-    // Keep 0 if transient API failure
-  }
+  const existingHist = [...(channelStatsHistory.get(channel.chatId) ?? [])];
+  const lastKnown = existingHist.at(-1)?.subscribers ?? 0;
+  const liveCount = await fetchTelegramChannelMemberCount(token, channel);
+  const subscribers = typeof liveCount === 'number' ? liveCount : lastKnown;
 
   const { dateStr } = getTashkentClock();
   const totalBotPosts = channelPostCounts.get(channel.chatId) ?? 0;
-  const existingHist = [...(channelStatsHistory.get(channel.chatId) ?? [])];
   const prevSnapshot = existingHist.filter((p) => p.date < dateStr).at(-1);
   const delta = prevSnapshot ? subscribers - prevSnapshot.subscribers : 0;
 
-  const todayIdx = existingHist.findIndex((p) => p.date === dateStr);
-  const todayPoint: ChartPoint = {
-    date: dateStr,
-    subscribers,
-    postsPublished: totalBotPosts,
-  };
-  if (todayIdx >= 0) {
-    existingHist[todayIdx] = todayPoint;
-  } else {
-    existingHist.push(todayPoint);
+  if (subscribers > 0 || existingHist.length === 0) {
+    const todayIdx = existingHist.findIndex((p) => p.date === dateStr);
+    const todayPoint: ChartPoint = {
+      date: dateStr,
+      subscribers,
+      postsPublished: totalBotPosts,
+    };
+    if (todayIdx >= 0) {
+      existingHist[todayIdx] = todayPoint;
+    } else {
+      existingHist.push(todayPoint);
+    }
   }
   const trimmed = existingHist.slice(-30);
   channelStatsHistory.set(channel.chatId, trimmed);
@@ -3765,16 +3791,31 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
   }
 
   const checkDailyMorningSchedule = async () => {
+    if (dailyMorningReportInFlight) return;
     const { allowed: currentAllowed } = getConfiguredOwners();
     if (currentAllowed.size === 0) return;
-    const { dateStr, hour, minute } = getTashkentClock();
-    if (hour === 7 && minute <= 15 && lastDailyMorningReportDate !== dateStr) {
-      lastDailyMorningReportDate = dateStr;
-      saveRuntimeChannels();
-      await sendMorningGreetingAndStats(token, Array.from(currentAllowed), {
-        respectStopAll: true,
-        language: botLanguage,
-      });
+    const { dateStr, hour } = getTashkentClock();
+    const diskLastDate = readLastDailyReportDateFromDisk();
+    if (diskLastDate) lastDailyMorningReportDate = diskLastDate;
+    if (hour >= 7 && hour < 12 && lastDailyMorningReportDate !== dateStr) {
+      dailyMorningReportInFlight = true;
+      try {
+        const result = await sendMorningGreetingAndStats(token, Array.from(currentAllowed), {
+          respectStopAll: true,
+          language: botLanguage,
+        });
+        if (result.ownersNotified > 0) {
+          lastDailyMorningReportDate = dateStr;
+          saveRuntimeChannels();
+          console.log(
+            `[07:00 REPORT] Sent for ${dateStr}: owners=${result.ownersNotified}, channels=${result.channelsReported}`
+          );
+        } else {
+          console.warn(`[07:00 REPORT] Pending retry for ${dateStr}: ownersNotified=0`);
+        }
+      } finally {
+        dailyMorningReportInFlight = false;
+      }
     }
   };
 
@@ -4370,34 +4411,18 @@ async function startServer() {
     let totalBotPosts = 0;
 
     for (const ch of activeChannels) {
-      let subscribers = 0;
       const existingHist = [...(channelStatsHistory.get(ch.chatId) ?? [])];
-      if (token) {
-        try {
-          const mcRes = await fetch(`https://api.telegram.org/bot${token}/getChatMemberCount`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chat_id: ch.chatId }),
-            signal: AbortSignal.timeout(5000),
-          });
-          const mcData = (await mcRes.json()) as { ok: boolean; result?: number };
-          if (mcData.ok && typeof mcData.result === 'number') {
-            subscribers = mcData.result;
-          }
-        } catch {
-          subscribers = existingHist.at(-1)?.subscribers ?? 0;
-        }
-      } else {
-        subscribers = existingHist.at(-1)?.subscribers ?? 0;
-      }
+      const lastKnown = existingHist.at(-1)?.subscribers ?? 0;
+      const liveCount = token ? await fetchTelegramChannelMemberCount(token, ch) : null;
+      const subscribers = typeof liveCount === 'number' ? liveCount : lastKnown;
 
       const postsPublished = channelPostCounts.get(ch.chatId) ?? 0;
       const prevSnap = existingHist.filter((p) => p.date < dateStr).at(-1);
       const delta = prevSnap ? subscribers - prevSnap.subscribers : 0;
 
-      if (subscribers > 0 || existingHist.length > 0) {
+      if (typeof liveCount === 'number' && liveCount >= 0) {
         const todayIdx = existingHist.findIndex((p) => p.date === dateStr);
-        const point: ChartPoint = { date: dateStr, subscribers, postsPublished };
+        const point: ChartPoint = { date: dateStr, subscribers: liveCount, postsPublished };
         if (todayIdx >= 0) existingHist[todayIdx] = point;
         else existingHist.push(point);
         channelStatsHistory.set(ch.chatId, existingHist.slice(-30));
@@ -4843,4 +4868,52 @@ async function startServer() {
   });
 }
 
-startServer();
+async function runDailyReportCli(): Promise<void> {
+  const force = process.argv.includes('--force');
+  const token = process.env.BOT_TOKEN?.trim();
+  if (!token) {
+    console.error('[07:00 REPORT] BOT_TOKEN topilmadi.');
+    process.exit(1);
+  }
+  const { allowed } = getConfiguredOwners();
+  if (allowed.size === 0) {
+    console.error('[07:00 REPORT] OWNER_ID_1 / OWNER_ID_2 topilmadi.');
+    process.exit(1);
+  }
+  const { dateStr, hour } = getTashkentClock();
+  const diskLastDate = readLastDailyReportDateFromDisk();
+  if (diskLastDate) lastDailyMorningReportDate = diskLastDate;
+
+  if (!force && (hour < 7 || hour >= 12)) {
+    console.log(`[07:00 REPORT] Skipped: Tashkent hour is ${hour} (waiting for 07:00).`);
+    return;
+  }
+  if (!force && lastDailyMorningReportDate === dateStr) {
+    console.log(`[07:00 REPORT] Already sent for ${dateStr}.`);
+    return;
+  }
+
+  const result = await sendMorningGreetingAndStats(token, Array.from(allowed), {
+    respectStopAll: !force,
+    language: botLanguage,
+  });
+  if (result.ownersNotified > 0) {
+    lastDailyMorningReportDate = dateStr;
+    saveRuntimeChannels();
+    console.log(
+      `[07:00 REPORT] Sent for ${dateStr}: owners=${result.ownersNotified}, channels=${result.channelsReported}`
+    );
+  } else {
+    console.warn(`[07:00 REPORT] Not delivered for ${dateStr}: ownersNotified=0`);
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv.includes('--send-daily-report')) {
+  void runDailyReportCli().catch((err) => {
+    console.error('[07:00 REPORT] Fatal error:', err);
+    process.exit(1);
+  });
+} else {
+  startServer();
+}

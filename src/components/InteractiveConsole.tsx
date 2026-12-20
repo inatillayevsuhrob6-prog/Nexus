@@ -424,6 +424,12 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     try {
       return (rawText ? JSON.parse(rawText) : {}) as T & { error?: string };
     } catch {
+      const looksHtml = /<html|<body|<!doctype/i.test(rawText);
+      if (looksHtml || res.status === 502 || res.status === 503 || res.status === 504) {
+        throw new Error(
+          `Server bilan aloqa uzildi yoki qayta ishga tushmoqda (HTTP ${res.status}). 5–10 soniyadan keyin qayta urinib ko‘ring.`
+        );
+      }
       throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 120)}`);
     }
   };
