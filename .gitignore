@@ -7,3 +7,6 @@ coverage/
 .env*
 !.env.example
 .nexus_runtime_state.json
+.nexus_runtime_state.bak.json
+server.mjs
+public/assets/aistudio/
