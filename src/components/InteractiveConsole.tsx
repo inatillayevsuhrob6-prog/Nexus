@@ -327,8 +327,12 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     summary?: string;
     topic?: string;
     scheduledTime?: string;
+    scheduledMs?: number | null;
   } | null>(null);
   const [voiceLoading, setVoiceLoading] = useState<boolean>(false);
+  const [voiceExecLoading, setVoiceExecLoading] = useState<boolean>(false);
+  const [voiceExecStatus, setVoiceExecStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [voiceCreatedDraftId, setVoiceCreatedDraftId] = useState<number | null>(null);
 
   useEffect(() => {
     const payloadWithImages: SavedConsoleState = {
@@ -957,14 +961,121 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     }
   };
 
+  const executeVoiceServerAction = async (payload: {
+    intent: string;
+    transcript: string;
+    topic?: string;
+    scheduledTime?: string;
+  }) => {
+    setVoiceExecLoading(true);
+    setVoiceExecStatus(null);
+    try {
+      const res = await authFetch('/api/studio/voice-execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          language: lang,
+        }),
+      });
+      const data = await parseApiJson<{
+        ok?: boolean;
+        action?: string;
+        message?: string;
+        stopAll?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok) throw new Error(data.error || 'Error');
+      if (typeof data.stopAll === 'boolean') {
+        setStopAll(data.stopAll);
+      }
+      const msg = data.message || 'Buyruq bajarildi.';
+      setVoiceExecStatus({ ok: true, text: msg });
+      pushAudit(`Voice ${payload.intent}: OK`);
+    } catch (err) {
+      setVoiceExecStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Buyruqni bajarishda xatolik.',
+      });
+    } finally {
+      setVoiceExecLoading(false);
+    }
+  };
+
+  const generateDraftFromVoice = async (topicText: string, scheduledTimeStr?: string) => {
+    setVoiceExecLoading(true);
+    setVoiceExecStatus(null);
+    const channelTarget = selectedChannel;
+    try {
+      const res = await authFetch('/api/studio/generate-post', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          preset,
+          topic: topicText,
+          sourceLinks: '',
+          language: postLang,
+          ...(channelTarget ? { channelTitle: channelTarget.title } : {}),
+        }),
+      });
+      const data = await parseApiJson<{
+        content: string;
+        analyzedSources?: string[];
+        imageTopicHint?: string;
+      }>(res);
+      if (!res.ok) throw new Error(data.error || 'AI error');
+      const newPostId = Math.floor(105 + Math.random() * 800);
+      const effectiveTopic = data.imageTopicHint || topicText;
+      const newPost: DraftPost = {
+        id: newPostId,
+        channelTitle: channelTarget ? channelTarget.title : t.defaultDraftChannel,
+        preset,
+        topic: effectiveTopic,
+        content: data.content,
+        status: 'pending_approval',
+        includeImage: withImage,
+        imageLoading: withImage,
+        analyzedSources: Array.isArray(data.analyzedSources) ? data.analyzedSources : [],
+      };
+      setDrafts((prev) => [newPost, ...prev]);
+      setVoiceCreatedDraftId(newPostId);
+      setDraftFilter('all');
+      if (scheduledTimeStr) {
+        setScheduleInput(scheduledTimeStr);
+        setSchedulingPostId(newPostId);
+      }
+      pushAudit(`Voice Post #${newPostId} (${t.statusPending})`);
+      setVoiceExecStatus({
+        ok: true,
+        text: scheduledTimeStr
+          ? `✅ Post #${newPostId} qoralama tayyorlandi! Vaqt (${scheduledTimeStr} Toshkent) belgilandi — pastdagi tugma bilan rejalashtirishingiz mumkin.`
+          : `✅ Post #${newPostId} qoralama tayyorlandi va Qoralamalar ro‘yxatiga qo‘shildi!`,
+      });
+      if (withImage) {
+        void generateImageForDraft(newPostId, effectiveTopic, data.content, preset);
+      }
+    } catch (err) {
+      setVoiceExecStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Post yaratishda xatolik.',
+      });
+    } finally {
+      setVoiceExecLoading(false);
+    }
+  };
+
   const handleAnalyzeVoice = async () => {
     if (!guardOwner()) return;
+    const cleanPhrase = voicePhrase.trim();
+    if (!cleanPhrase) return;
     setVoiceLoading(true);
+    setVoiceExecStatus(null);
+    setVoiceCreatedDraftId(null);
     try {
       const res = await authFetch('/api/studio/voice-intent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transcript: voicePhrase }),
+        body: JSON.stringify({ transcript: cleanPhrase, language: lang }),
       });
       const data = await parseApiJson<{
         intent?: string;
@@ -972,12 +1083,36 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
         summary?: string;
         topic?: string;
         scheduledTime?: string;
+        scheduledMs?: number | null;
       }>(res);
       if (!res.ok) throw new Error(data.error || 'Error');
       setVoiceResult(data);
-      pushAudit(`${t.voiceIntent}: ${data.intent ?? 'chat'}`);
+      const intent = (data.intent ?? 'chat').toLowerCase();
+      pushAudit(`${t.voiceIntent}: ${intent}`);
+
+      if (data.scheduledTime) {
+        setScheduleInput(data.scheduledTime);
+      }
+
+      if (intent === 'prepare_post' || intent === 'schedule_post' || intent === 'publish_post') {
+        await generateDraftFromVoice(data.topic || cleanPhrase, data.scheduledTime);
+      } else if (intent === 'create_reminder') {
+        await executeVoiceServerAction({
+          intent,
+          transcript: cleanPhrase,
+          topic: data.topic || cleanPhrase,
+          scheduledTime: data.scheduledTime || '',
+        });
+      } else if (intent === 'chat') {
+        await sendAssistantMessage(cleanPhrase);
+        setVoiceExecStatus({
+          ok: true,
+          text: '💬 Savolingiz Shaxsiy AI Suhbatdoshga yuborildi va javob berildi.',
+        });
+      }
     } catch (err) {
       setVoiceResult({ summary: err instanceof Error ? err.message : 'Error' });
+      setVoiceExecStatus({ ok: false, text: err instanceof Error ? err.message : 'Error' });
     } finally {
       setVoiceLoading(false);
     }
@@ -1886,24 +2021,102 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                 type="text"
                 value={voicePhrase}
                 onChange={(e) => setVoicePhrase(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !voiceLoading) {
+                    e.preventDefault();
+                    void handleAnalyzeVoice();
+                  }
+                }}
+                placeholder="Masalan: Bugun 22:37 ga yangi post tayyorla | +5m Suv ichish eslat | Hisobot yubor"
                 className="min-w-0 flex-1 w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
               />
               <button
                 type="button"
-                disabled={voiceLoading}
-                onClick={handleAnalyzeVoice}
-                className="px-4 py-2 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-md whitespace-nowrap shrink-0 w-full sm:w-auto"
+                disabled={voiceLoading || voiceExecLoading}
+                onClick={() => void handleAnalyzeVoice()}
+                className="px-4 py-2 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-md whitespace-nowrap shrink-0 w-full sm:w-auto disabled:opacity-60"
               >
-                {voiceLoading ? t.voiceAnalyzing : t.voiceAnalyzeBtn}
+                {voiceLoading || voiceExecLoading ? t.voiceAnalyzing : t.voiceAnalyzeBtn}
               </button>
             </div>
             {voiceResult && (
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-xs space-y-1 font-mono break-words">
-                <div>{t.voiceIntent}: {voiceResult.intent || '-'}</div>
-                <div>{t.voiceSummary}: {voiceResult.summary || '-'}</div>
-                <div>{t.voiceTime}: {voiceResult.scheduledTime || t.voiceTimeUnset}</div>
-                <div>
-                  {t.voiceConfirm}: {voiceResult.requiresConfirmation ? t.voiceConfirmYes : t.voiceConfirmNo}
+              <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-xs space-y-2 break-words">
+                <div className="space-y-1 font-mono">
+                  <div>{t.voiceIntent}: {voiceResult.intent || '-'}</div>
+                  <div>{t.voiceSummary}: {voiceResult.summary || '-'}</div>
+                  <div>{t.voiceTime}: {voiceResult.scheduledTime ? `${voiceResult.scheduledTime} (Toshkent)` : t.voiceTimeUnset}</div>
+                  <div>
+                    {t.voiceConfirm}: {voiceResult.requiresConfirmation ? t.voiceConfirmYes : t.voiceConfirmNo}
+                  </div>
+                </div>
+                {voiceExecStatus && (
+                  <div
+                    className={`p-2 rounded border text-[11px] font-sans ${
+                      voiceExecStatus.ok
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                        : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                    }`}
+                  >
+                    {voiceExecStatus.text}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {voiceCreatedDraftId !== null && (
+                    <>
+                      {voiceResult.scheduledTime && (
+                        <button
+                          type="button"
+                          disabled={publishingPostId === voiceCreatedDraftId}
+                          onClick={() => void handleConfirmSchedule(voiceCreatedDraftId)}
+                          className="px-3 py-1.5 text-[11px] font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded disabled:opacity-60"
+                        >
+                          ⏰ {voiceResult.scheduledTime} ga rejalashtirish
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={publishingPostId === voiceCreatedDraftId}
+                        onClick={() => void handleApprovePost(voiceCreatedDraftId)}
+                        className="px-3 py-1.5 text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded disabled:opacity-60"
+                      >
+                        🚀 Hozir kanalga joylash
+                      </button>
+                    </>
+                  )}
+                  {voiceResult.intent === 'send_report' && (
+                    <button
+                      type="button"
+                      disabled={voiceExecLoading}
+                      onClick={() =>
+                        void executeVoiceServerAction({
+                          intent: 'send_report',
+                          transcript: voicePhrase,
+                        })
+                      }
+                      className="px-3 py-1.5 text-[11px] font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded disabled:opacity-60"
+                    >
+                      📊 Hisobotni hozir yuborish
+                    </button>
+                  )}
+                  {(voiceResult.intent === 'stop_all' || voiceResult.intent === 'resume_all') && (
+                    <button
+                      type="button"
+                      disabled={voiceExecLoading}
+                      onClick={() =>
+                        void executeVoiceServerAction({
+                          intent: voiceResult.intent!,
+                          transcript: voicePhrase,
+                        })
+                      }
+                      className={`px-3 py-1.5 text-[11px] font-semibold text-white rounded disabled:opacity-60 ${
+                        voiceResult.intent === 'stop_all'
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-emerald-600 hover:bg-emerald-700'
+                      }`}
+                    >
+                      {voiceResult.intent === 'stop_all' ? '⏸ STOP ALL yoqish' : '▶️ Tizimni davom ettirish'}
+                    </button>
+                  )}
                 </div>
               </div>
             )}

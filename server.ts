@@ -3122,36 +3122,11 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
     console.warn('[BOT] BOT_TOKEN boshidagi ortiqcha ":" avtomatik olib tashlandi.');
   }
 
-  for (const oid of initialOwners.allIds) {
-    void resolveTelegramOwnerProfile(oid);
-  }
-  void syncBotCommands(token, botLanguage);
-
   const appUrl = getWebAppUrl();
-
-  void fetch(`https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=false`, {
-    signal: AbortSignal.timeout(8000),
-  }).catch(() => {});
-
-  void fetch(`https://api.telegram.org/bot${token}/getMe`, {
-    signal: AbortSignal.timeout(8000),
-  })
-    .then((r) => r.json())
-    .then((j: { ok?: boolean; result?: { username?: string }; description?: string }) => {
-      if (j.ok && j.result?.username) {
-        cachedBotUsername = j.result.username;
-        console.log(`[BOT] Connected as @${j.result.username}`);
-      } else {
-        console.error(`[BOT] getMe FAILED: ${j.description || 'Invalid BOT_TOKEN'}`);
-      }
-    })
-    .catch((err) => {
-      console.error('[BOT] getMe network error:', err instanceof Error ? err.message : err);
-    });
-
   const botPendingDrafts = new Map<string, { topic: string; content: string; imageDataUrl?: string | null }>();
   let offset = 0;
   let lastPollErrLogAt = 0;
+  let tokenInvalid = false;
 
   async function tgCall(method: string, payload: Record<string, unknown>) {
     const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
@@ -3160,15 +3135,21 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15_000),
     });
-    const json = (await res.json()) as { ok: boolean; result?: unknown; description?: string };
+    const json = (await res.json()) as {
+      ok: boolean;
+      error_code?: number;
+      result?: unknown;
+      description?: string;
+    };
     if (!json.ok) {
-      console.warn(`[BOT] ${method} failed: ${json.description || `HTTP ${res.status}`}`);
+      if (json.error_code === 401 || json.error_code === 404 || res.status === 401 || res.status === 404) {
+        tokenInvalid = true;
+      } else {
+        console.warn(`[BOT] ${method} failed: ${json.description || `HTTP ${res.status}`}`);
+      }
     }
     return json;
   }
-
-  // Auto-restore env-configured or previously stored channels on startup
-  void ensureChannelsReady(token).catch(() => {});
 
   async function pollLoop() {
     const allowedUpdates = encodeURIComponent(
@@ -3214,14 +3195,23 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
         };
 
         if (!data.ok) {
+          const code = data.error_code ?? res.status;
+          if (code === 401 || code === 404) {
+            tokenInvalid = true;
+            cachedBotUsername = null;
+            console.warn(
+              `[BOT] BOT_TOKEN yaroqsiz yoki bekor qilingan (${code}: ${data.description || 'Unauthorized'}). Polling to‘xtatildi — @BotFather dan yangi token olib BOT_TOKEN ni yangilang.`
+            );
+            break;
+          }
           const nowLog = Date.now();
           if (nowLog - lastPollErrLogAt > 60_000) {
             lastPollErrLogAt = nowLog;
             console.error(
-              `[BOT] getUpdates ERROR (${data.error_code ?? res.status}): ${data.description || 'Unknown error'}`
+              `[BOT] getUpdates ERROR (${code}): ${data.description || 'Unknown error'}`
             );
           }
-          await new Promise((r) => setTimeout(r, data.error_code === 409 ? 5000 : 4000));
+          await new Promise((r) => setTimeout(r, code === 409 ? 5000 : 4000));
           continue;
         }
 
@@ -4013,18 +4003,62 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
     }
   };
 
-  setInterval(() => {
-    void processDueJobs(token).catch((err) => {
-      console.error('Due reminders/scheduled posts error:', err);
-    });
-    void checkDailyMorningSchedule().catch((err) => {
-      console.error('07:00 daily morning schedule error:', err);
-    });
-  }, 15000);
-  void processDueJobs(token);
-  void checkDailyMorningSchedule();
+  async function bootstrapBot() {
+    try {
+      const meRes = await fetch(`https://api.telegram.org/bot${token}/getMe`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      const me = (await meRes.json()) as {
+        ok?: boolean;
+        error_code?: number;
+        description?: string;
+        result?: { username?: string };
+      };
+      if (me.ok && me.result?.username) {
+        cachedBotUsername = me.result.username;
+        console.log(`[BOT] Connected as @${me.result.username}`);
+      } else {
+        const code = me.error_code ?? meRes.status;
+        if (code === 401 || code === 404) {
+          tokenInvalid = true;
+          cachedBotUsername = null;
+          console.warn(
+            `[BOT] BOT_TOKEN yaroqsiz yoki bekor qilingan (${code}: ${me.description || 'Unauthorized'}). Bot polling ishga tushirilmadi — @BotFather dan yangi token olib BOT_TOKEN ni yangilang.`
+          );
+          return;
+        }
+        console.warn(`[BOT] getMe warning (${code}): ${me.description || 'Invalid response'}`);
+      }
+    } catch (err) {
+      console.warn('[BOT] getMe network error:', err instanceof Error ? err.message : err);
+    }
 
-  void pollLoop();
+    if (tokenInvalid) return;
+
+    for (const oid of initialOwners.allIds) {
+      void resolveTelegramOwnerProfile(oid);
+    }
+    void syncBotCommands(token, botLanguage);
+    void fetch(`https://api.telegram.org/bot${token}/deleteWebhook?drop_pending_updates=false`, {
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => {});
+    void ensureChannelsReady(token).catch(() => {});
+
+    setInterval(() => {
+      if (tokenInvalid) return;
+      void processDueJobs(token).catch((err) => {
+        console.error('Due reminders/scheduled posts error:', err);
+      });
+      void checkDailyMorningSchedule().catch((err) => {
+        console.error('07:00 daily morning schedule error:', err);
+      });
+    }, 15000);
+    void processDueJobs(token);
+    void checkDailyMorningSchedule();
+    void pollLoop();
+  }
+
+  void bootstrapBot();
   return { active: true, ownersConfigured: initialOwners.allowed.size };
 }
 
@@ -4988,12 +5022,120 @@ async function startServer() {
     }
   });
 
+  const normalizeVoiceScheduleToTashkent = (
+    rawScheduled: string,
+    transcript: string
+  ): { scheduledTime: string; scheduledMs: number | null } => {
+    const cleanRaw = String(rawScheduled ?? '').trim();
+    const candidates = [cleanRaw, String(transcript ?? '').trim()].filter(Boolean);
+
+    // 1. Direct ISO without offset or YYYY-MM-DD HH:mm (always treat as Tashkent +05:00)
+    if (cleanRaw) {
+      const isoNoTz = cleanRaw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{1,2})[:.](\d{2})(?::(\d{2}))?$/);
+      if (isoNoTz) {
+        const ms = parseTashkentDateTime(`${isoNoTz[1]} ${isoNoTz[2]}:${isoNoTz[3]}:${isoNoTz[4] || '00'}`);
+        if (ms !== null) {
+          return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
+        }
+      }
+      const msDirect = parseTashkentDateTime(cleanRaw);
+      if (msDirect !== null) {
+        return { scheduledTime: formatTashkentLabel(msDirect), scheduledMs: msDirect };
+      }
+    }
+
+    // 2. Relative/natural Uzbek/Russian/English expressions in transcript
+    const lower = String(transcript ?? '').toLowerCase();
+    const rel = lower.match(/\+?(\d+)\s*(m|min|minut|daqiqa|daq|мин|минут|h|hr|hour|soat|ч|час|часа|часов|d|day|kun|дн|день|дня|дней)\b/i);
+    if (rel) {
+      const amount = Number(rel[1]);
+      const unit = rel[2].toLowerCase();
+      if (Number.isFinite(amount) && amount > 0) {
+        const mult = /^(d|day|kun|дн|день|дня|дней)$/.test(unit)
+          ? 86_400_000
+          : /^(h|hr|hour|soat|ч|час|часа|часов)$/.test(unit)
+            ? 3_600_000
+            : 60_000;
+        const ms = Date.now() + amount * mult;
+        return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
+      }
+    }
+
+    // 3. Explicit HH:mm / HH.mm with optional bugun/ertaga
+    for (const c of candidates) {
+      const tm = c.match(/(?:^|\s|soat\s+|в\s+|at\s+)([01]?\d|2[0-3])[:.]([0-5]\d)(?:\b|$)/i);
+      if (tm) {
+        const { dateStr } = getTashkentClock();
+        const hh = tm[1].padStart(2, '0');
+        const mm = tm[2];
+        let ms = Date.parse(`${dateStr}T${hh}:${mm}:00+05:00`);
+        const wantsTomorrow = /\b(ertaga|завтра|tomorrow)\b/i.test(lower);
+        if (wantsTomorrow) {
+          ms += 24 * 60 * 60 * 1000;
+        } else if (ms <= Date.now()) {
+          ms += 24 * 60 * 60 * 1000;
+        }
+        return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
+      }
+    }
+
+    return { scheduledTime: '', scheduledMs: null };
+  };
+
+  const fallbackVoiceIntent = (transcript: string, lang: BotLang) => {
+    const lower = transcript.toLowerCase();
+    const { scheduledTime, scheduledMs } = normalizeVoiceScheduleToTashkent('', transcript);
+    const isReminder = /(eslat|eslatma|напомн|remind)/i.test(lower);
+    const isReport = /(hisobot|statistika|отчет|отчёт|статистик|report|stats)/i.test(lower);
+    const isStop = /(stop[\s_-]?all|to‘xtat|to'xtat|toxtat|останови|pause all)/i.test(lower);
+    const isResume = /(davom\s*et|qayta\s*yoq|возобнов|resume)/i.test(lower);
+    const isPublishNow = /(hozir\s*(joyla|chiqar|yubor)|darhol\s*joyla|опубликуй\s*сейчас|publish\s*now)/i.test(lower);
+    const isPost = /(post|maqola|nashr|пост|стать)/i.test(lower);
+
+    let intent = 'chat';
+    if (isStop) intent = 'stop_all';
+    else if (isResume) intent = 'resume_all';
+    else if (isReport) intent = 'send_report';
+    else if (isReminder) intent = 'create_reminder';
+    else if (isPost && isPublishNow) intent = 'publish_post';
+    else if (isPost && scheduledTime) intent = 'schedule_post';
+    else if (isPost) intent = 'prepare_post';
+
+    const cleanTopic = transcript
+      .replace(/^(bugun|ertaga|hozir|завтра|сегодня|today|tomorrow)\s*/gi, '')
+      .replace(/(?:soat\s+|в\s+|at\s+)?\d{1,2}[:.]\d{2}\s*(?:ga|da|dan|га|да)?/gi, '')
+      .replace(/\+?(\d+)\s*(m|min|minut|daqiqa|daq|h|soat|d|kun)(?:\s*dan\s*keyin)?/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim() || transcript;
+
+    const summary =
+      lang === 'ru'
+        ? `Команда распознана: ${intent}${scheduledTime ? ` (${scheduledTime})` : ''}`
+        : lang === 'en'
+          ? `Command detected: ${intent}${scheduledTime ? ` (${scheduledTime})` : ''}`
+          : `Buyruq aniqlandi: ${intent}${scheduledTime ? ` (${scheduledTime} Toshkent)` : ''}`;
+
+    return {
+      intent,
+      requiresConfirmation: intent === 'publish_post' || intent === 'stop_all',
+      summary,
+      topic: cleanTopic,
+      scheduledTime,
+      scheduledMs,
+    };
+  };
+
   app.post('/api/studio/voice-intent', async (req: Request, res: Response) => {
-    const { transcript = '' } = req.body ?? {};
-    if (!String(transcript).trim()) {
+    const transcript = String(req.body?.transcript ?? '').trim();
+    const lang = normalizeBotLang(req.body?.language ?? botLanguage);
+    if (!transcript) {
       res.status(400).json({ error: 'Ovozli buyruq matnini kiriting.' });
       return;
     }
+
+    const clock = getTashkentClock();
+    const nowLabel = `${clock.dateStr} ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`;
+    const langName = lang === 'ru' ? 'Russian' : lang === 'en' ? 'English' : 'Uzbek (Latin)';
 
     try {
       const raw = await callGroqChat(
@@ -5001,28 +5143,176 @@ async function startServer() {
           {
             role: 'system',
             content:
-              'Ovozli buyruqni tahlil qil va faqat JSON qaytar: {"intent":"string","requiresConfirmation":boolean,"summary":"string","topic":"string","scheduledTime":"string"}.',
+              `You parse admin voice/text commands for a Telegram channel manager bot. Current Tashkent time (UTC+5): ${nowLabel}. ` +
+              `Respond with JSON ONLY: {"intent":"prepare_post|schedule_post|publish_post|create_reminder|send_report|stop_all|resume_all|chat","requiresConfirmation":boolean,"summary":"string","topic":"string","scheduledTime":"YYYY-MM-DD HH:mm or empty"}. ` +
+              `Rules: write "summary" in ${langName}; set "topic" to the clean subject/reminder text (keep original language); convert relative times like "bugun 22:37", "ertaga 09:00", "+5m", "5 daqiqadan keyin" into Tashkent "YYYY-MM-DD HH:mm" (empty if no time given). ` +
+              `Use "schedule_post" if user wants a post prepared/scheduled for a specific time, "prepare_post" if just drafting without a time, "publish_post" if posting immediately, "create_reminder" for reminders, "send_report" for reports/statistics, "stop_all"/"resume_all" for pausing/resuming automation, otherwise "chat".`,
           },
-          { role: 'user', content: `Ovozli buyruq: "${transcript}"` },
+          { role: 'user', content: `Buyruq: "${transcript}"` },
         ],
         true
       );
       const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
       try {
-        res.json(JSON.parse(cleaned));
-      } catch {
+        const parsed = JSON.parse(cleaned) as {
+          intent?: string;
+          requiresConfirmation?: boolean;
+          summary?: string;
+          topic?: string;
+          scheduledTime?: string;
+        };
+        const fb = fallbackVoiceIntent(transcript, lang);
+        const rawIntent = String(parsed.intent ?? '').trim().toLowerCase();
+        const allowedIntents = new Set([
+          'prepare_post',
+          'schedule_post',
+          'publish_post',
+          'create_reminder',
+          'send_report',
+          'stop_all',
+          'resume_all',
+          'chat',
+        ]);
+        const intent = allowedIntents.has(rawIntent) ? rawIntent : fb.intent;
+        const { scheduledTime, scheduledMs } = normalizeVoiceScheduleToTashkent(
+          String(parsed.scheduledTime ?? ''),
+          transcript
+        );
         res.json({
-          intent: 'chat',
-          requiresConfirmation: false,
-          summary: cleaned || String(transcript),
-          topic: String(transcript),
-          scheduledTime: '',
+          intent,
+          requiresConfirmation:
+            typeof parsed.requiresConfirmation === 'boolean'
+              ? parsed.requiresConfirmation
+              : intent === 'publish_post' || intent === 'stop_all',
+          summary: String(parsed.summary ?? '').trim() || fb.summary,
+          topic: String(parsed.topic ?? '').trim() || fb.topic,
+          scheduledTime: scheduledTime || fb.scheduledTime,
+          scheduledMs: scheduledMs ?? fb.scheduledMs,
         });
+      } catch {
+        res.json(fallbackVoiceIntent(transcript, lang));
       }
+    } catch {
+      // Fall back to deterministic parser so commands still work even if Groq is temporarily down
+      res.json(fallbackVoiceIntent(transcript, lang));
+    }
+  });
+
+  app.post('/api/studio/voice-execute', async (req: AuthenticatedRequest, res: Response) => {
+    const intent = String(req.body?.intent ?? '').trim().toLowerCase();
+    const transcript = String(req.body?.transcript ?? '').trim();
+    const topic = String(req.body?.topic ?? '').trim() || transcript;
+    const rawTime = String(req.body?.scheduledTime ?? '').trim();
+    const lang = normalizeBotLang(req.body?.language ?? botLanguage);
+    const token = getBotToken();
+    const { allowed } = getConfiguredOwners();
+    const ownerId =
+      (req.ownerSession?.telegramId && allowed.has(req.ownerSession.telegramId)
+        ? req.ownerSession.telegramId
+        : Array.from(allowed)[0]) ?? 0;
+
+    try {
+      if (intent === 'create_reminder') {
+        const directParsed = parseTashkentReminderInput(transcript.replace(/^\/eslatma\s*/i, ''));
+        const norm = normalizeVoiceScheduleToTashkent(rawTime, transcript);
+        const remindAtMs = norm.scheduledMs ?? directParsed?.remindAtMs ?? null;
+        if (!remindAtMs || remindAtMs <= Date.now()) {
+          res.status(400).json({
+            error: 'Eslatma vaqti kelajakda bo‘lishi kerak (masalan: 22:37, +5m, ertaga 09:00).',
+          });
+          return;
+        }
+        const reminderText =
+          topic
+            .replace(/^(eslat|eslatma|напомни|remind\s*me)\s*(ki|qil|что|to)?\s*/i, '')
+            .trim() ||
+          directParsed?.text ||
+          transcript;
+        if (!ownerId) {
+          res.status(400).json({ error: 'OWNER_ID sozlanmagan — eslatma saqlab bo‘lmadi.' });
+          return;
+        }
+        const label = formatTashkentLabel(remindAtMs);
+        const id = crypto.randomBytes(3).toString('hex');
+        const item: ReminderItem = {
+          id,
+          ownerId,
+          text: reminderText,
+          remindAtMs,
+          remindAtLabel: label,
+          sent: false,
+          createdAt: new Date().toISOString(),
+        };
+        reminderItems.set(id, item);
+        saveRuntimeChannels();
+
+        if (token) {
+          const safeText = reminderText
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          void fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: ownerId,
+              parse_mode: 'HTML',
+              text:
+                `✅ <b>Eslatma saqlandi!</b>\n` +
+                `🕒 Vaqt: <code>${label}</code> (Toshkent)\n` +
+                `📝 Matn: ${safeText}\n` +
+                `🆔 ID: <code>${id}</code>`,
+            }),
+            signal: AbortSignal.timeout(8000),
+          }).catch(() => {});
+        }
+
+        res.json({
+          ok: true,
+          action: 'create_reminder',
+          message: `✅ Eslatma saqlandi: ${label} (Toshkent) — "${reminderText}" (ID: ${id})`,
+          reminder: item,
+        });
+        return;
+      }
+
+      if (intent === 'send_report') {
+        if (!token || allowed.size === 0) {
+          res.status(400).json({ error: 'BOT_TOKEN yoki OWNER ID sozlanmagan.' });
+          return;
+        }
+        const result = await sendMorningGreetingAndStats(token, Array.from(allowed), {
+          respectStopAll: false,
+          language: lang,
+        });
+        res.json({
+          ok: true,
+          action: 'send_report',
+          message: `✅ Kunlik hisobot yuborildi (adminlar: ${result.ownersNotified}, kanallar: ${result.channelsReported}).`,
+          ...result,
+        });
+        return;
+      }
+
+      if (intent === 'stop_all' || intent === 'resume_all') {
+        globalStopAll = intent === 'stop_all';
+        saveRuntimeChannels();
+        res.json({
+          ok: true,
+          action: intent,
+          stopAll: globalStopAll,
+          message: globalStopAll
+            ? '⏸ STOP ALL yoqildi — avtomatik post joylash vaqtincha to‘xtatildi.'
+            : '▶️ STOP ALL o‘chirildi — avtomatik tizim qayta ishga tushdi.',
+        });
+        return;
+      }
+
+      res.status(400).json({ error: `Bu buyruq turi (${intent}) avtomatik bajarilmaydi.` });
     } catch (err) {
-      const status = err instanceof GroqApiError ? err.status : 500;
-      const msg = err instanceof Error ? err.message : 'Intent tahlil xatosi';
-      res.status(status).json({ error: msg });
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Buyruqni bajarishda xatolik yuz berdi.',
+      });
     }
   });
 
