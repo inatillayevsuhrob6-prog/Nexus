@@ -6,6 +6,8 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   Eye,
@@ -337,6 +339,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [voiceExecStatus, setVoiceExecStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [voiceCreatedDraftId, setVoiceCreatedDraftId] = useState<number | null>(null);
   const [liveVoiceOpen, setLiveVoiceOpen] = useState<boolean>(false);
+  const [expandedDraftIds, setExpandedDraftIds] = useState<number[]>([]);
 
   useEffect(() => {
     const payloadWithImages: SavedConsoleState = {
@@ -786,6 +789,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
         analyzedSources: Array.isArray(data.analyzedSources) ? data.analyzedSources : [],
       };
       setDrafts((prev) => [newPost, ...prev]);
+      setExpandedDraftIds((prev) => [newPostId, ...prev]);
       pushAudit(`Post #${newPost.id} (${t.statusPending})`);
 
       if (withImage) {
@@ -1042,6 +1046,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
         analyzedSources: Array.isArray(data.analyzedSources) ? data.analyzedSources : [],
       };
       setDrafts((prev) => [newPost, ...prev]);
+      setExpandedDraftIds((prev) => [newPostId, ...prev]);
       setVoiceCreatedDraftId(newPostId);
       setDraftFilter('all');
       if (scheduledTimeStr) {
@@ -1725,24 +1730,109 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                     className="w-full pl-8 pr-2.5 py-1 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md"
                   />
                 </div>
+                {filteredDrafts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (expandedDraftIds.length > 0) {
+                        setExpandedDraftIds([]);
+                      } else {
+                        setExpandedDraftIds(filteredDrafts.map((d) => d.id));
+                      }
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  >
+                    {expandedDraftIds.length > 0
+                      ? lang === 'ru'
+                        ? 'Свернуть все'
+                        : lang === 'en'
+                          ? 'Collapse all'
+                          : 'Barchasini yig‘ish'
+                      : lang === 'ru'
+                        ? 'Развернуть все'
+                        : lang === 'en'
+                          ? 'Expand all'
+                          : 'Hammasini ochish'}
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Approval Queue List */}
-            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {/* Approval Queue List (compact collapsible cards inside scroll container) */}
+            <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[460px] overflow-y-auto pr-1">
               {filteredDrafts.length === 0 && (
                 <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">{t.noMatchingDrafts}</p>
               )}
-              {filteredDrafts.map((post) => (
-                <div key={post.id} className="py-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                        Post #{post.id}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{post.channelTitle}</span>
-                      <span aria-hidden="true">·</span>
+              {filteredDrafts.map((post) => {
+                const isExpanded =
+                  expandedDraftIds.includes(post.id) ||
+                  editingPostId === post.id ||
+                  schedulingPostId === post.id;
+                const toggleExpand = () =>
+                  setExpandedDraftIds((prev) =>
+                    prev.includes(post.id) ? prev.filter((id) => id !== post.id) : [...prev, post.id]
+                  );
+                const snippet = post.content
+                  .replace(/<[^>]+>/g, ' ')
+                  .replace(/[*_`#]+/g, '')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                  .slice(0, 90);
+                return (
+                <div key={post.id} className="py-2.5 space-y-3">
+                  <button
+                    type="button"
+                    onClick={toggleExpand}
+                    className="w-full text-left flex items-center justify-between gap-2.5 rounded-md p-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      {post.imageDataUrl && !post.imageLoading && (
+                        <img
+                          src={post.imageDataUrl}
+                          alt={`Post #${post.id}`}
+                          className="w-9 h-9 rounded object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs text-slate-500">
+                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                            Post #{post.id}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate max-w-[140px]">{post.channelTitle}</span>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={`font-medium ${
+                              post.status === 'published'
+                                ? 'text-emerald-600'
+                                : post.status === 'scheduled'
+                                  ? 'text-blue-600'
+                                  : post.status === 'cancelled'
+                                    ? 'text-rose-600'
+                                    : 'text-amber-600'
+                            }`}
+                          >
+                            {post.status === 'pending_approval' && t.statusPending}
+                            {post.status === 'published' && t.statusPublished}
+                            {post.status === 'scheduled' && `${t.statusScheduled}: ${post.scheduledFor}`}
+                            {post.status === 'cancelled' && t.statusCancelled}
+                          </span>
+                        </div>
+                        {!isExpanded && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {snippet || post.topic || '...'}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <span className="text-slate-400 shrink-0">
+                      {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </span>
+                  </button>
+
+                  {isExpanded && (
+                  <div className="space-y-3 pl-1">
+                    <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500">
                       <span>{t.presets[post.preset] ?? post.preset}</span>
                       {post.analyzedSources && post.analyzedSources.length > 0 && (
                         <>
@@ -1752,24 +1842,12 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                           </span>
                         </>
                       )}
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className={`font-medium ${
-                          post.status === 'published'
-                            ? 'text-emerald-600'
-                            : post.status === 'scheduled'
-                              ? 'text-blue-600'
-                              : post.status === 'cancelled'
-                                ? 'text-rose-600'
-                                : 'text-amber-600'
-                        }`}
-                      >
-                        {post.status === 'pending_approval' && t.statusPending}
-                        {post.status === 'published' && `${t.statusPublished} (${post.approvedBy})`}
-                        {post.status === 'scheduled' && `${t.statusScheduled}: ${post.scheduledFor}`}
-                        {post.status === 'cancelled' && t.statusCancelled}
-                      </span>
+                      {post.status === 'published' && post.approvedBy && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-emerald-600">{post.approvedBy}</span>
+                        </>
+                      )}
                       {post.status === 'published' && post.telegramLink && (
                         <a
                           href={post.telegramLink}
@@ -1782,7 +1860,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                         </a>
                       )}
                     </div>
-                  </div>
 
                   {/* Draft AI Image Section */}
                   {post.imageLoading && (
@@ -2006,8 +2083,11 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                       </button>
                     )}
                   </div>
+                  </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
 
@@ -2036,6 +2116,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                 analyzedSources: [],
               };
               setDrafts((prev) => [newPost, ...prev]);
+              setExpandedDraftIds((prev) => [newPostId, ...prev]);
               setDraftFilter('all');
               pushAudit(`Photo Post #${newPostId} (${t.statusPending})`);
             }}
