@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  AudioLines,
   Bot,
   CalendarClock,
   Check,
@@ -29,6 +30,8 @@ import {
 } from 'lucide-react';
 import { I18N, type AppLang, type Translations } from '../i18n';
 import type { AuthOwnerProfile } from './LockScreen';
+import { MediaStudioCard } from './MediaStudioCard';
+import { LiveVoiceModal } from './LiveVoiceModal';
 
 interface ConnectedChannel {
   chatId: number;
@@ -333,6 +336,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [voiceExecLoading, setVoiceExecLoading] = useState<boolean>(false);
   const [voiceExecStatus, setVoiceExecStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [voiceCreatedDraftId, setVoiceCreatedDraftId] = useState<number | null>(null);
+  const [liveVoiceOpen, setLiveVoiceOpen] = useState<boolean>(false);
 
   useEffect(() => {
     const payloadWithImages: SavedConsoleState = {
@@ -2007,6 +2011,36 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             </div>
           </section>
 
+          {/* Photo → AI Post & Free Phonk Edit Video Studio */}
+          <MediaStudioCard
+            lang={lang}
+            postLang={postLang}
+            preset={preset}
+            selectedChannelId={selectedChannelId}
+            selectedChannelTitle={selectedChannel?.title}
+            authFetch={authFetch}
+            guardOwner={guardOwner}
+            onAudit={pushAudit}
+            onDraftCreated={({ topic, content, imageDataUrl }) => {
+              const newPostId = Math.floor(105 + Math.random() * 800);
+              const newPost: DraftPost = {
+                id: newPostId,
+                channelTitle: selectedChannel ? selectedChannel.title : t.defaultDraftChannel,
+                preset,
+                topic,
+                content,
+                status: 'pending_approval',
+                includeImage: true,
+                imageLoading: false,
+                imageDataUrl,
+                analyzedSources: [],
+              };
+              setDrafts((prev) => [newPost, ...prev]);
+              setDraftFilter('all');
+              pushAudit(`Photo Post #${newPostId} (${t.statusPending})`);
+            }}
+          />
+
           {/* Voice Command Intent Parser Tester */}
           <section className="p-3.5 sm:p-5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -2014,7 +2048,20 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                 <Mic className="w-4 h-4 text-blue-600 shrink-0" />
                 <span>{t.voiceTitle}</span>
               </h3>
-              <span className="text-xs text-slate-500">{t.voiceSubtitle}</span>
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline text-xs text-slate-500">{t.voiceSubtitle}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!guardOwner()) return;
+                    setLiveVoiceOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-full transition-colors whitespace-nowrap"
+                >
+                  <AudioLines className="w-3.5 h-3.5" />
+                  <span>{lang === 'ru' ? 'Живой голос' : lang === 'en' ? 'Live Voice' : 'Jonli ovoz'}</span>
+                </button>
+              </div>
             </div>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
@@ -2131,21 +2178,37 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                 <Bot className="w-4 h-4 text-blue-600 shrink-0" />
                 <span className="truncate">{t.assistantTitle}</span>
               </h2>
-              <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded shrink-0">
-                {(['uz', 'ru', 'en'] as const).map((code) => (
-                  <button
-                    key={code}
-                    type="button"
-                    onClick={() => onLangChange(code)}
-                    className={`px-2 py-1 text-[11px] font-medium rounded uppercase ${
-                      lang === code
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-500'
-                    }`}
-                  >
-                    {code}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!guardOwner()) return;
+                    setLiveVoiceOpen(true);
+                  }}
+                  title={lang === 'ru' ? 'Живой голосовой разговор' : lang === 'en' ? 'Start Live Voice Chat' : 'Jonli ovozli suhbat'}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-full transition-colors"
+                >
+                  <AudioLines className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {lang === 'ru' ? 'Голос' : lang === 'en' ? 'Voice' : 'Ovoz'}
+                  </span>
+                </button>
+                <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded shrink-0">
+                  {(['uz', 'ru', 'en'] as const).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => onLangChange(code)}
+                      className={`px-2 py-1 text-[11px] font-medium rounded uppercase ${
+                        lang === code
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      {code}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -2364,6 +2427,26 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
           </div>
         </div>
       )}
+
+      <LiveVoiceModal
+        open={liveVoiceOpen}
+        onClose={() => setLiveVoiceOpen(false)}
+        lang={lang}
+        onLangChange={onLangChange}
+        authFetch={authFetch}
+        history={chatHistory}
+        onTurnComplete={(userText, assistantText) => {
+          setChatHistory((prev) => [
+            ...prev,
+            { role: 'user', content: userText },
+            { role: 'assistant', content: assistantText },
+          ]);
+          pushAudit('Live Voice turn');
+        }}
+        onClearChat={() => {
+          setChatHistory([{ role: 'assistant', content: t.initialAssistantGreeting }]);
+        }}
+      />
     </div>
   );
 };

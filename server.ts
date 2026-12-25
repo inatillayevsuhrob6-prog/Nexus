@@ -1019,7 +1019,11 @@ async function callGroqChat(
   throw new GroqApiError(`Groq API xatosi (${lastStatus}): ${lastDetail}`, statusForClient);
 }
 
-async function transcribeWithGroq(audioBuffer: ArrayBuffer, filename: string): Promise<string> {
+async function transcribeWithGroq(
+  audioBuffer: ArrayBuffer,
+  filename: string,
+  mimeType = 'audio/ogg'
+): Promise<string> {
   const groqKey = getGroqApiKey();
   if (!groqKey) {
     throw new GroqApiError('GROQ_API_KEY sozlanmagan.', 400);
@@ -1033,7 +1037,7 @@ async function transcribeWithGroq(audioBuffer: ArrayBuffer, filename: string): P
   for (const model of candidates) {
     const form = new FormData();
     form.append('model', model);
-    form.append('file', new Blob([audioBuffer], { type: 'audio/ogg' }), filename);
+    form.append('file', new Blob([audioBuffer], { type: mimeType || 'audio/ogg' }), filename);
 
     const response = await fetch(GROQ_TRANSCRIBE_URL, {
       method: 'POST',
@@ -4128,7 +4132,7 @@ function addDirToZip(zip: JSZip, dirPath: string, zipBase: string): void {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   const bridgeStatus = startTelegramBridgeIfConfigured();
 
@@ -4983,6 +4987,242 @@ async function startServer() {
     }
   });
 
+  app.post('/api/studio/analyze-photo-post', async (req: Request, res: Response) => {
+    const rawImages: string[] = Array.isArray(req.body?.images)
+      ? req.body.images.filter((x: unknown): x is string => typeof x === 'string' && x.startsWith('data:image/')).slice(0, 4)
+      : typeof req.body?.imageDataUrl === 'string' && req.body.imageDataUrl.startsWith('data:image/')
+        ? [req.body.imageDataUrl]
+        : [];
+    if (rawImages.length === 0) {
+      res.status(400).json({ error: 'Kamida 1 ta rasm yuklang.' });
+      return;
+    }
+
+    const note = String(req.body?.note ?? '').trim();
+    const postLang = normalizeBotLang(req.body?.language ?? botLanguage);
+    const channelTitle = String(req.body?.channelTitle ?? '').trim();
+    const langName = postLang === 'ru' ? 'Russian' : postLang === 'en' ? 'English' : 'Uzbek (Latin script)';
+
+    const systemPrompt =
+      `You are an expert social media copywriter and visual product analyst. ` +
+      `Carefully inspect the uploaded photo(s) (for example: baked goods/pastry, cake, food, clothing, gadget, etc.) and write an authentic, warm, appetizing Telegram channel post announcing it as ready/fresh (for example in Uzbek style: "Mana mahsulotimiz tayyor bo‘ldi! ..."). ` +
+      `Write ALL output strictly in ${langName}. Do NOT invent fake prices or fake phone numbers — only use details visible in the photo or provided in the user note. ` +
+      `Return ONLY valid JSON: {"summary":"1-2 sentence honest description of what is in the photo","content":"ready-to-publish Telegram post using light HTML <b>/<i>/\\n and fitting emojis (no Markdown **)","hookTitle":"SHORT 2-4 WORD UPPERCASE TITLE FOR VIDEO OVERLAY","ctaLine":"Short 2-5 word call to action for video outro"}.`;
+
+    const userText =
+      `Analyze the uploaded photo(s) and create a ready-to-publish Telegram post.` +
+      (channelTitle ? ` Channel: ${channelTitle}.` : '') +
+      (note ? ` Extra note from owner: ${note}` : '');
+
+    const parseVisionJson = (rawText: string) => {
+      const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
+      const parsed = JSON.parse(cleaned) as {
+        summary?: string;
+        content?: string;
+        hookTitle?: string;
+        ctaLine?: string;
+      };
+      const content = String(parsed.content ?? '').trim();
+      if (!content) throw new Error('Empty content');
+      return {
+        summary: String(parsed.summary ?? '').trim() || 'Yuklangan mahsulot rasmi tahlil qilindi.',
+        content,
+        hookTitle: String(parsed.hookTitle ?? '').trim().slice(0, 42) || 'TAYYOR BO‘LDI!',
+        ctaLine: String(parsed.ctaLine ?? '').trim().slice(0, 60) || 'Buyurtma bering!',
+      };
+    };
+
+    const groqKey = getGroqApiKey();
+    if (groqKey) {
+      const visionCandidates = [
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+        'meta-llama/llama-4-maverick-17b-128e-instruct',
+        'llama-3.2-11b-vision-preview',
+        'llama-3.2-90b-vision-preview',
+      ];
+      try {
+        const discovered = await discoverGroqModels(groqKey);
+        for (const id of discovered.chatModels) {
+          if (/vision|scout|maverick/i.test(id) && !visionCandidates.includes(id)) {
+            visionCandidates.unshift(id);
+          }
+        }
+      } catch {
+        // continue with defaults
+      }
+
+      const contentParts: Array<
+        { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+      > = [{ type: 'text', text: userText }];
+      for (const img of rawImages.slice(0, 3)) {
+        contentParts.push({ type: 'image_url', image_url: { url: img } });
+      }
+
+      for (const model of visionCandidates.slice(0, 5)) {
+        try {
+          const r = await fetch(GROQ_CHAT_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${groqKey}`,
+              'User-Agent': 'nexus-ai-manager/1.0',
+            },
+            body: JSON.stringify({
+              model,
+              temperature: 0.6,
+              max_tokens: 900,
+              response_format: { type: 'json_object' },
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: contentParts },
+              ],
+            }),
+            signal: AbortSignal.timeout(25_000),
+          });
+          if (!r.ok) continue;
+          const payload = (await r.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const reply = payload.choices?.[0]?.message?.content?.trim();
+          if (!reply) continue;
+          const out = parseVisionJson(reply);
+          res.json({ ...out, provider: `groq-vision:${model}` });
+          return;
+        } catch {
+          // try next vision model
+        }
+      }
+    }
+
+    const gemKey = getGeminiApiKey();
+    if (gemKey) {
+      try {
+        const ai = new GoogleGenAI({
+          apiKey: gemKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+        const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+          { text: userText },
+        ];
+        for (const img of rawImages.slice(0, 4)) {
+          const m = img.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+          if (m) {
+            parts.push({ inlineData: { mimeType: m[1], data: m[2] } });
+          }
+        }
+        const response = await ai.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents: [{ role: 'user', parts }],
+          config: {
+            systemInstruction: systemPrompt,
+            responseMimeType: 'application/json',
+          },
+        });
+        const txt = response.text?.trim();
+        if (txt) {
+          const out = parseVisionJson(txt);
+          res.json({ ...out, provider: 'gemini-vision' });
+          return;
+        }
+      } catch (err) {
+        console.warn('[VISION] Gemini fallback error:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    res.status(400).json({
+      error:
+        'Rasmni tahlil qilish uchun bepul Vision API kaliti kerak (GROQ_API_KEY yoki GEMINI_API_KEY). Settings → Secrets da kalitni tekshiring.',
+    });
+  });
+
+  app.post('/api/studio/publish-video', async (req: Request, res: Response) => {
+    const token = getBotToken();
+    if (!token) {
+      res.status(400).json({ error: 'BOT_TOKEN sozlanmagan.' });
+      return;
+    }
+
+    const numChannelId = Number(req.body?.channelId);
+    const rawBase64 = String(req.body?.videoBase64 ?? '').trim();
+    const rawCaption = String(req.body?.caption ?? '').trim();
+    const mimeType = String(req.body?.mimeType ?? 'video/mp4').split(';')[0].trim() || 'video/mp4';
+    const fileName = String(req.body?.fileName ?? 'nexus_phonk.mp4').replace(/[^a-zA-Z0-9._-]/g, '_') || 'nexus_phonk.mp4';
+
+    if (!Number.isInteger(numChannelId) || numChannelId === 0) {
+      res.status(400).json({ error: 'Avval yuqoridan Telegram kanalni tanlang.' });
+      return;
+    }
+    if (!rawBase64) {
+      res.status(400).json({ error: 'Video ma’lumoti bo‘sh.' });
+      return;
+    }
+
+    const videoBuf = Buffer.from(rawBase64, 'base64');
+    if (videoBuf.length === 0) {
+      res.status(400).json({ error: 'Video faylini o‘qib bo‘lmadi.' });
+      return;
+    }
+    if (videoBuf.length > 18 * 1024 * 1024) {
+      res.status(400).json({ error: 'Video hajmi 18 MB dan oshmasligi kerak. Qisqaroq davomiylikni tanlang (8s yoki 12s).' });
+      return;
+    }
+
+    const htmlCaption = rawCaption ? formatTelegramHtml(rawCaption).slice(0, 1024) : '';
+    const plainCaption = rawCaption ? stripAllHtmlTags(rawCaption).slice(0, 1024) : '';
+
+    const sendVideoOnce = async (captionText: string, useHtml: boolean) => {
+      const form = new FormData();
+      form.append('chat_id', String(numChannelId));
+      form.append('supports_streaming', 'true');
+      if (captionText) form.append('caption', captionText);
+      if (useHtml && captionText) form.append('parse_mode', 'HTML');
+      form.append('video', new Blob([new Uint8Array(videoBuf)], { type: mimeType }), fileName);
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendVideo`, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(45_000),
+      });
+      return (await r.json()) as {
+        ok: boolean;
+        description?: string;
+        result?: { message_id?: number; chat?: { username?: string } };
+      };
+    };
+
+    try {
+      let data = await sendVideoOnce(htmlCaption, Boolean(htmlCaption));
+      if (!data.ok && data.description && /parse entities/i.test(data.description)) {
+        data = await sendVideoOnce(plainCaption, false);
+      }
+      if (!data.ok || !data.result?.message_id) {
+        res.status(400).json({ error: data.description || 'Telegram kanalga video yuborib bo‘lmadi.' });
+        return;
+      }
+
+      const prevPosts = channelPostCounts.get(numChannelId) ?? 0;
+      channelPostCounts.set(numChannelId, prevPosts + 1);
+      const { dateStr } = getTashkentClock();
+      const hist = channelStatsHistory.get(numChannelId) ?? [];
+      const todayEntry = hist.find((h) => h.date === dateStr);
+      if (todayEntry) todayEntry.postsPublished += 1;
+      saveRuntimeChannels();
+
+      const ch = connectedChannels.get(numChannelId);
+      const username = data.result.chat?.username || ch?.username || null;
+      const link = username ? `https://t.me/${username}/${data.result.message_id}` : null;
+      res.json({
+        ok: true,
+        messageId: data.result.message_id,
+        link,
+        channelTitle: ch?.title || String(numChannelId),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Telegram sendVideo xatosi.',
+      });
+    }
+  });
+
   app.post('/api/studio/assistant', async (req: Request, res: Response) => {
     const { message = '', language = 'uz', history = [] } = req.body ?? {};
     if (!String(message).trim()) {
@@ -5020,6 +5260,161 @@ async function startServer() {
       const msg = err instanceof Error ? err.message : 'AI xatosi';
       res.status(status).json({ error: msg });
     }
+  });
+
+  const pcm16ToWavBase64 = (pcmBuf: Buffer, sampleRate = 24000): string => {
+    const header = Buffer.alloc(44);
+    const dataSize = pcmBuf.length;
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + dataSize, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20); // PCM
+    header.writeUInt16LE(1, 22); // mono
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(sampleRate * 2, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(dataSize, 40);
+    return Buffer.concat([header, pcmBuf]).toString('base64');
+  };
+
+  app.post('/api/studio/live-voice-turn', async (req: Request, res: Response) => {
+    const rawAudio = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+    const rawMime = String(req.body?.mimeType ?? 'audio/webm').split(';')[0].trim() || 'audio/webm';
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const lang = normalizeBotLang(req.body?.language ?? botLanguage);
+    const history = Array.isArray(req.body?.history)
+      ? req.body.history
+          .slice(-10)
+          .filter(
+            (h: { role?: string; content?: string }) =>
+              (h.role === 'user' || h.role === 'assistant') && typeof h.content === 'string'
+          )
+          .map((h: { role: 'user' | 'assistant'; content: string }) => ({
+            role: h.role,
+            content: h.content,
+          }))
+      : [];
+
+    let userTranscript = rawText;
+
+    if (!userTranscript && rawAudio) {
+      const buf = Buffer.from(rawAudio, 'base64');
+      if (buf.length < 400) {
+        res.json({ empty: true, userText: '', reply: '', audioBase64: null });
+        return;
+      }
+      const ext = rawMime.includes('mp4')
+        ? 'm4a'
+        : rawMime.includes('ogg')
+          ? 'ogg'
+          : rawMime.includes('wav')
+            ? 'wav'
+            : 'webm';
+      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      try {
+        userTranscript = (await transcribeWithGroq(ab, `voice.${ext}`, rawMime)).trim();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Ovozni tanib bo‘lmadi.';
+        res.status(400).json({ error: msg });
+        return;
+      }
+    }
+
+    if (!userTranscript || userTranscript.length < 1) {
+      res.json({ empty: true, userText: '', reply: '', audioBase64: null });
+      return;
+    }
+
+    // Filter out common Whisper silence hallucinations
+    const silenceRe = /^(?:\.+|\s*|thank you\.?|thanks for watching\.?|subtitles by.*|субтитры.*|продолжение следует.*)$/i;
+    if (!rawText && silenceRe.test(userTranscript)) {
+      res.json({ empty: true, userText: '', reply: '', audioBase64: null });
+      return;
+    }
+
+    const langRule =
+      lang === 'ru'
+        ? 'Отвечай живо, тепло и естественно на русском языке.'
+        : lang === 'en'
+          ? 'Speak warmly, naturally, and concisely in English.'
+          : "Jonli, samimiy va tabiiy o‘zbek tilida qisqa javob ber.";
+
+    const systemInstruction =
+      `Sen NEXUS AI MANAGER — foydalanuvchi bilan JONLI OVOZLI suhbat olib borayotgan aqlli suhbatdoshsan. ` +
+      `${langRule} ` +
+      `Muhim: javobni oddiy og‘zaki nutq kabi yoz (1–3 qisqa jumla). Hech qanday Markdown (*, #, _), HTML teglari yoki uzun ro‘yxat ishlatma — bu matn to‘g‘ridan-to‘g‘ri ovozda o‘qiladi.`;
+
+    let reply = '';
+    try {
+      const result = await generateUnifiedReply(systemInstruction, userTranscript, history);
+      reply = result.reply
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/[*_`#]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    } catch (err) {
+      const status = err instanceof GroqApiError ? err.status : 500;
+      res.status(status).json({
+        error: err instanceof Error ? err.message : 'AI javob bera olmadi.',
+      });
+      return;
+    }
+
+    // Optional ultra-natural Gemini TTS voice when GEMINI_API_KEY is available
+    let audioBase64: string | null = null;
+    let audioMime: string | null = null;
+    const gemKey = getGeminiApiKey();
+    if (gemKey && reply) {
+      try {
+        const ai = new GoogleGenAI({
+          apiKey: gemKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+        const ttsRes = await ai.models.generateContent({
+          model: 'gemini-2.5-flash-preview-tts',
+          contents: [{ role: 'user', parts: [{ text: reply }] }],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: lang === 'ru' ? 'Charon' : lang === 'en' ? 'Aoede' : 'Kore',
+                },
+              },
+            },
+          },
+        });
+        const inline = ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (inline?.data) {
+          const mime = inline.mimeType || 'audio/L16;rate=24000';
+          if (/L16|pcm/i.test(mime)) {
+            const rateMatch = mime.match(/rate=(\d+)/i);
+            const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+            audioBase64 = pcm16ToWavBase64(Buffer.from(inline.data, 'base64'), rate);
+            audioMime = 'audio/wav';
+          } else {
+            audioBase64 = inline.data;
+            audioMime = mime;
+          }
+        }
+      } catch {
+        // Gracefully fall back to browser speechSynthesis
+        audioBase64 = null;
+        audioMime = null;
+      }
+    }
+
+    res.json({
+      empty: false,
+      userText: userTranscript,
+      reply,
+      audioBase64,
+      audioMime,
+    });
   });
 
   const normalizeVoiceScheduleToTashkent = (
