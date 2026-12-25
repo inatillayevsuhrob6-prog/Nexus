@@ -4,17 +4,26 @@ import {
   Download,
   Film,
   Loader2,
+  Music,
+  Play,
   Send,
   Sparkles,
+  Square,
   Trash2,
   Upload,
+  Video,
   X,
 } from 'lucide-react';
 import {
+  analyzeReferenceVideo,
+  decodeAudioFromFile,
   generatePhonkEditVideo,
+  getAllMusicStyles,
   getPhonkStyleMeta,
   type PhonkStyle,
   type PhonkVideoResult,
+  type ReferenceVideoTemplate,
+  type TransitionType,
 } from '../lib/phonkVideoGenerator';
 
 interface MediaStudioCardProps {
@@ -33,6 +42,13 @@ interface MediaStudioCardProps {
     provider?: string;
   }) => void;
   onAudit: (action: string, status?: 'success' | 'denied') => void;
+}
+
+function formatSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${mm}:${String(ss).padStart(2, '0')}`;
 }
 
 async function compressImageFile(file: File, maxDim = 1280, quality = 0.84): Promise<string> {
@@ -87,6 +103,9 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   onAudit,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const refVideoInputRef = useRef<HTMLInputElement | null>(null);
+
   const [photos, setPhotos] = useState<string[]>([]);
   const [note, setNote] = useState<string>('');
   const [analyzing, setAnalyzing] = useState<boolean>(false);
@@ -95,11 +114,27 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusOk, setStatusOk] = useState<string | null>(null);
 
-  // Phonk video state
-  const [phonkStyle, setPhonkStyle] = useState<PhonkStyle>('drift');
+  // Music & transition settings
+  const [phonkStyle, setPhonkStyle] = useState<PhonkStyle>('chill');
+  const [transitionType, setTransitionType] = useState<TransitionType>('auto');
   const [durationSec, setDurationSec] = useState<8 | 12 | 15>(12);
   const [hookTitle, setHookTitle] = useState<string>('TAYYOR BO‘LDI!');
   const [ctaLine, setCtaLine] = useState<string>('Buyurtma berish uchun yozing!');
+
+  // Custom uploaded audio + trim slice
+  const [audioFileName, setAudioFileName] = useState<string>('');
+  const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
+  const [audioStartSec, setAudioStartSec] = useState<number>(0);
+  const [loadingAudio, setLoadingAudio] = useState<boolean>(false);
+  const [previewPlaying, setPreviewPlaying] = useState<boolean>(false);
+  const previewCtxRef = useRef<AudioContext | null>(null);
+
+  // Reference video template
+  const [refTemplate, setRefTemplate] = useState<ReferenceVideoTemplate | null>(null);
+  const [analyzingRef, setAnalyzingRef] = useState<boolean>(false);
+  const [useRefAudio, setUseRefAudio] = useState<boolean>(true);
+
+  // Render state
   const [rendering, setRendering] = useState<boolean>(false);
   const [renderPct, setRenderPct] = useState<number>(0);
   const [renderStage, setRenderStage] = useState<string>('');
@@ -113,6 +148,20 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       if (videoResult?.url) URL.revokeObjectURL(videoResult.url);
     };
   }, [videoResult?.url]);
+
+  useEffect(() => {
+    return () => {
+      previewCtxRef.current?.close().catch(() => {});
+    };
+  }, []);
+
+  const stopAudioPreview = () => {
+    if (previewCtxRef.current) {
+      previewCtxRef.current.close().catch(() => {});
+      previewCtxRef.current = null;
+    }
+    setPreviewPlaying(false);
+  };
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -133,6 +182,82 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       setStatusError(err instanceof Error ? err.message : 'Rasm yuklashda xatolik.');
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleAudioSelected = async (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file) return;
+    stopAudioPreview();
+    setLoadingAudio(true);
+    setStatusError(null);
+    setStatusOk(null);
+    try {
+      const decoded = await decodeAudioFromFile(file);
+      setAudioBuffer(decoded);
+      setAudioFileName(file.name);
+      setAudioStartSec(0);
+      setStatusOk(
+        `Qo‘shiq yuklandi: "${file.name}" (${formatSec(decoded.duration)}). Kerakli joyini slayder bilan kesib oling.`
+      );
+    } catch {
+      setStatusError('Qo‘shiq faylini ochib bo‘lmadi. MP3, M4A, WAV yoki OGG yuklang.');
+    } finally {
+      setLoadingAudio(false);
+      if (audioInputRef.current) audioInputRef.current.value = '';
+    }
+  };
+
+  const handlePreviewAudioSlice = () => {
+    if (previewPlaying) {
+      stopAudioPreview();
+      return;
+    }
+    const targetBuf = audioBuffer || (useRefAudio ? refTemplate?.audioBuffer : null);
+    if (!targetBuf) return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      previewCtxRef.current = ctx;
+      const src = ctx.createBufferSource();
+      src.buffer = targetBuf;
+      const safeStart = Math.min(audioStartSec, Math.max(0, targetBuf.duration - 0.5));
+      const playLen = Math.min(durationSec, Math.max(0.2, targetBuf.duration - safeStart));
+      src.connect(ctx.destination);
+      src.onended = () => stopAudioPreview();
+      src.start(0, safeStart, playLen);
+      setPreviewPlaying(true);
+    } catch {
+      stopAudioPreview();
+    }
+  };
+
+  const handleRefVideoSelected = async (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file) return;
+    stopAudioPreview();
+    setAnalyzingRef(true);
+    setStatusError(null);
+    setStatusOk(null);
+    try {
+      const tpl = await analyzeReferenceVideo(file);
+      setRefTemplate(tpl);
+      setPhonkStyle(tpl.suggestedStyle);
+      if (tpl.durationSec <= 9) setDurationSec(8);
+      else if (tpl.durationSec <= 13) setDurationSec(12);
+      else setDurationSec(15);
+      setUseRefAudio(Boolean(tpl.audioBuffer));
+      setStatusOk(
+        `Namuna video tahlil qilindi! ${tpl.cutTimesSec.length} ta kadr o‘tishi va rang palitrasi olindi` +
+          (tpl.audioBuffer ? ' (+ musiqasi ham ajratib olindi!).' : '.')
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Namuna videoni tahlil qilib bo‘lmadi.');
+    } finally {
+      setAnalyzingRef(false);
+      if (refVideoInputRef.current) refVideoInputRef.current.value = '';
     }
   };
 
@@ -191,7 +316,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       });
       onAudit(`Photo→Post (${data.provider || 'vision'})`);
       setStatusOk(
-        'Rasm tahlil qilindi! Post Qoralamalar ro‘yxatiga sizning rasmingiz bilan qo‘shildi. Pastdan Phonk video ham yaratishingiz mumkin.'
+        'Rasm tahlil qilindi! Post Qoralamalar ro‘yxatiga sizning rasmingiz bilan qo‘shildi.'
       );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Xatolik yuz berdi.');
@@ -203,9 +328,10 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   const handleGenerateVideo = async () => {
     if (!guardOwner()) return;
     if (photos.length === 0) {
-      setStatusError('Phonk video yaratish uchun avval kamida 1 ta rasm yuklang.');
+      setStatusError('Video yaratish uchun avval kamida 1 ta rasm yuklang.');
       return;
     }
+    stopAudioPreview();
     setStatusError(null);
     setStatusOk(null);
     if (videoResult?.url) {
@@ -217,6 +343,13 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     setRendering(true);
     setRenderPct(2);
     setRenderStage('Tayyorlanmoqda...');
+
+    const activeCustomAudio = audioBuffer
+      ? { buffer: audioBuffer, startSec: audioStartSec }
+      : useRefAudio && refTemplate?.audioBuffer
+        ? { buffer: refTemplate.audioBuffer, startSec: 0 }
+        : null;
+
     try {
       const result = await generatePhonkEditVideo({
         images: photos,
@@ -224,7 +357,10 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         ctaLine,
         brandLabel: selectedChannelTitle || undefined,
         style: phonkStyle,
+        transition: transitionType,
         durationSec,
+        customAudio: activeCustomAudio,
+        referenceTemplate: refTemplate,
         signal: controller.signal,
         onProgress: (pct, stage) => {
           setRenderPct(pct);
@@ -232,9 +368,9 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         },
       });
       setVideoResult(result);
-      onAudit(`Phonk Video (${phonkStyle}, ${durationSec}s)`);
+      onAudit(`Video Edit (${phonkStyle}, ${transitionType}, ${durationSec}s)`);
       setStatusOk(
-        `Phonk video tayyor! (${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB, ${result.extension.toUpperCase()} — 100% bepul).`
+        `Video tayyor! (${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB, ${result.extension.toUpperCase()} — 100% bepul).`
       );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Video yaratishda xatolik.');
@@ -248,7 +384,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     if (!videoResult) return;
     const a = document.createElement('a');
     a.href = videoResult.url;
-    a.download = `nexus-phonk-edit-${Date.now()}.${videoResult.extension}`;
+    a.download = `nexus-video-edit-${Date.now()}.${videoResult.extension}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -275,7 +411,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           caption,
           videoBase64,
           mimeType: videoResult.mimeType,
-          fileName: `nexus_phonk.${videoResult.extension}`,
+          fileName: `nexus_edit.${videoResult.extension}`,
         }),
       });
       const data = (await res.json()) as {
@@ -300,10 +436,12 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
 
   const title =
     lang === 'ru'
-      ? 'Фото → Пост и Phonk Видео (Бесплатно)'
+      ? 'Фото → Пост и Видео Студия (Бесплатно)'
       : lang === 'en'
-        ? 'Photo → Post & Free Phonk Video Studio'
-        : 'Rasm → Post & Bepul Phonk Video Studio';
+        ? 'Photo → Post & Free Video Studio'
+        : 'Rasm → Post & Bepul Video Studio';
+
+  const maxAudioStart = audioBuffer ? Math.max(0, Math.floor(audioBuffer.duration - durationSec)) : 0;
 
   return (
     <section className="p-3.5 sm:p-5 border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900 space-y-4">
@@ -313,11 +451,11 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           <span>{title}</span>
         </h3>
         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-          Vision AI + 9:16 Phonk Edit (0 so‘m)
+          Sokin · DJ · Phonk · O‘z musiqangiz · Namuna video
         </span>
       </div>
 
-      {/* Upload Dropzone */}
+      {/* Photo Upload Dropzone */}
       <div
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -328,7 +466,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="text-xs text-slate-600 dark:text-slate-300">
-            Mahsulot rasmini yuklang (masalan: pishiriq, tort, kiyim — 1 dan 6 tagacha).
+            Mahsulot rasmini yuklang (1–6 ta: pishiriq, tort, kiyim va h.k.).
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <input
@@ -385,7 +523,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         )}
       </div>
 
-      {/* Optional Note + Analyze Button */}
+      {/* Optional Note + AI Photo Analysis */}
       <div className="flex flex-col sm:flex-row gap-2">
         <input
           type="text"
@@ -411,18 +549,19 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         </div>
       )}
 
-      {/* Free Phonk Edit Video Controls */}
+      {/* Video Edit Studio Controls */}
       <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
             <Film className="w-3.5 h-3.5 text-purple-500" />
-            <span>Phonk Edit Video (9:16 Reels / Telegram)</span>
+            <span>9:16 Video Montaj (Reels / Telegram)</span>
           </div>
           <span className="text-[11px] text-slate-500">
-            Beat shake · RGB glitch · Flash · Sintez Phonk musiqa
+            Silliq o‘tishlar · Ritmga mos animatsiya
           </span>
         </div>
 
+        {/* Titles */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <input
             type="text"
@@ -440,42 +579,224 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           />
         </div>
 
+        {/* Music Style + Transition + Duration */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <select
-            value={phonkStyle}
-            onChange={(e) => setPhonkStyle(e.target.value as PhonkStyle)}
-            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-          >
-            {(['drift', 'slowed', 'hard'] as PhonkStyle[]).map((st) => {
-              const meta = getPhonkStyleMeta(st);
-              return (
-                <option key={st} value={st}>
-                  {meta.label} ({meta.bpm} BPM)
-                </option>
-              );
-            })}
-          </select>
+          <label className="space-y-1">
+            <span className="text-[10px] font-medium text-slate-500 uppercase tracking-wide">
+              Qo‘shiq turi
+            </span>
+            <select
+              value={phonkStyle}
+              onChange={(e) => setPhonkStyle(e.target.value as PhonkStyle)}
+              disabled={Boolean(audioBuffer)}
+              className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md disabled:opacity-60"
+            >
+              {getAllMusicStyles().map((st) => {
+                const meta = getPhonkStyleMeta(st);
+                return (
+                  <option key={st} value={st}>
+                    {meta.label} ({meta.bpm} BPM)
+                  </option>
+                );
+              })}
+            </select>
+          </label>
 
-          <select
-            value={durationSec}
-            onChange={(e) => setDurationSec(Number(e.target.value) as 8 | 12 | 15)}
-            className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
-          >
-            <option value={8}>8 soniya (Tez Reels)</option>
-            <option value={12}>12 soniya (Optimal)</option>
-            <option value={15}>15 soniya (To‘liq Drop)</option>
-          </select>
+          <label className="space-y-1">
+            <span className="text-[10px] font-medium text-slate-500 uppercase tracking-wide">
+              O‘tish animatsiyasi
+            </span>
+            <select
+              value={transitionType}
+              onChange={(e) => setTransitionType(e.target.value as TransitionType)}
+              className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+            >
+              <option value="auto">Avto Mix (Eng chiroyli)</option>
+              <option value="crosszoom">Zoom Crossfade (Silliq)</option>
+              <option value="whip">Whip Slide (Dinamik)</option>
+              <option value="iris">Iris Flash (Yorug‘ ochilish)</option>
+              <option value="dissolve">Cinema Dissolve (Yumshoq)</option>
+            </select>
+          </label>
 
-          <button
-            type="button"
-            disabled={rendering || photos.length === 0}
-            onClick={() => void handleGenerateVideo()}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-purple-600 hover:bg-purple-700 text-white rounded-md disabled:opacity-50"
-          >
-            {rendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
-            <span>{rendering ? `${renderPct}% yaratilmoqda...` : 'Phonk Video yaratish'}</span>
-          </button>
+          <label className="space-y-1">
+            <span className="text-[10px] font-medium text-slate-500 uppercase tracking-wide">
+              Davomiyligi
+            </span>
+            <select
+              value={durationSec}
+              onChange={(e) => {
+                const next = Number(e.target.value) as 8 | 12 | 15;
+                setDurationSec(next);
+                if (audioBuffer) {
+                  setAudioStartSec((cur) => Math.min(cur, Math.max(0, Math.floor(audioBuffer.duration - next))));
+                }
+              }}
+              className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
+            >
+              <option value={8}>8 soniya (Tez Reels)</option>
+              <option value={12}>12 soniya (Optimal)</option>
+              <option value={15}>15 soniya (To‘liq edit)</option>
+            </select>
+          </label>
         </div>
+
+        {/* Custom Audio Upload + Trim Slider & Reference Video Template */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {/* Custom Music */}
+          <div className="p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                <Music className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span>O‘z qo‘shig‘ingiz (kesib qo‘yish)</span>
+              </div>
+              <input
+                ref={audioInputRef}
+                type="file"
+                accept="audio/*"
+                className="hidden"
+                onChange={(e) => void handleAudioSelected(e.target.files)}
+              />
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={loadingAudio}
+                  onClick={() => audioInputRef.current?.click()}
+                  className="px-2 py-1 text-[11px] font-medium border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {loadingAudio ? '...' : audioBuffer ? 'Almashtirish' : 'Yuklash'}
+                </button>
+                {audioBuffer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopAudioPreview();
+                      setAudioBuffer(null);
+                      setAudioFileName('');
+                      setAudioStartSec(0);
+                    }}
+                    className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded"
+                    title="O‘chirish"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {audioBuffer ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span className="truncate">{audioFileName}</span>
+                  <span className="font-mono shrink-0">
+                    {formatSec(audioStartSec)} → {formatSec(Math.min(audioBuffer.duration, audioStartSec + durationSec))}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={maxAudioStart}
+                  step={1}
+                  disabled={maxAudioStart === 0}
+                  value={audioStartSec}
+                  onChange={(e) => {
+                    stopAudioPreview();
+                    setAudioStartSec(Number(e.target.value));
+                  }}
+                  className="w-full accent-blue-600 disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  onClick={handlePreviewAudioSlice}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded"
+                >
+                  {previewPlaying ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  <span>{previewPlaying ? 'To‘xtatish' : 'Kesilgan joyni eshitish'}</span>
+                </button>
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                MP3/M4A/WAV yuklasangiz, kerakli joyini kesib, ritmiga mos montaj qiladi.
+              </p>
+            )}
+          </div>
+
+          {/* Reference Video Template */}
+          <div className="p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                <Video className="w-3.5 h-3.5 text-purple-500 shrink-0" />
+                <span>Namuna video (shablon uslubi)</span>
+              </div>
+              <input
+                ref={refVideoInputRef}
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={(e) => void handleRefVideoSelected(e.target.files)}
+              />
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={analyzingRef}
+                  onClick={() => refVideoInputRef.current?.click()}
+                  className="px-2 py-1 text-[11px] font-medium border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {analyzingRef ? 'Tahlil...' : refTemplate ? 'Almashtirish' : 'Yuklash'}
+                </button>
+                {refTemplate && (
+                  <button
+                    type="button"
+                    onClick={() => setRefTemplate(null)}
+                    className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded"
+                    title="O‘chirish"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {refTemplate ? (
+              <div className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="w-3.5 h-3.5 rounded-full border border-white/40 shrink-0"
+                    style={{ backgroundColor: refTemplate.accentColor }}
+                  />
+                  <span className="truncate">{refTemplate.fileName}</span>
+                  <span className="shrink-0 font-mono">{refTemplate.cutTimesSec.length} o‘tish</span>
+                </div>
+                {refTemplate.audioBuffer && !audioBuffer && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={useRefAudio}
+                      onChange={(e) => setUseRefAudio(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>Namuna video musiqasini ishlatish</span>
+                  </label>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                Yoqqan videoni yuklang — kadr almashish tezligi, rang va musiqasini sizning rasmlaringizga moslab beradi.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* Render Button */}
+        <button
+          type="button"
+          disabled={rendering || photos.length === 0}
+          onClick={() => void handleGenerateVideo()}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-purple-600 hover:bg-purple-700 text-white rounded-md disabled:opacity-50"
+        >
+          {rendering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
+          <span>{rendering ? `${renderPct}% yaratilmoqda...` : 'Video yaratish (Bepul)'}</span>
+        </button>
 
         {rendering && (
           <div className="space-y-1">
