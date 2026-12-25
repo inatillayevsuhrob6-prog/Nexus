@@ -33,21 +33,138 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-function pickBestBrowserVoice(lang: AppLang): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  if (!voices.length) return null;
-  const prefixes =
-    lang === 'ru'
-      ? ['ru-RU', 'ru']
-      : lang === 'en'
-        ? ['en-US', 'en-GB', 'en']
-        : ['uz-UZ', 'uz', 'tr-TR', 'ru-RU'];
-  for (const p of prefixes) {
-    const found = voices.find((v) => v.lang.toLowerCase().startsWith(p.toLowerCase()));
-    if (found) return found;
+function stripForSpeech(text: string): string {
+  return text
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[*_`#]+/g, '')
+    .replace(/[«»""„]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function uzLatinToCyrillicForTts(input: string): string {
+  const s = input
+    .replace(/[‘’`ʻʼ]/g, "'")
+    .replace(/O'Z/g, 'ЎЗ')
+    .replace(/o'z/g, 'ўз')
+    .replace(/O'/g, 'Ў')
+    .replace(/o'/g, 'ў')
+    .replace(/G'/g, 'Ғ')
+    .replace(/g'/g, 'ғ')
+    .replace(/Sh/g, 'Ш')
+    .replace(/SH/g, 'Ш')
+    .replace(/sh/g, 'ш')
+    .replace(/Ch/g, 'Ч')
+    .replace(/CH/g, 'Ч')
+    .replace(/ch/g, 'ч')
+    .replace(/Ng/g, 'Нг')
+    .replace(/ng/g, 'нг')
+    .replace(/Yo/g, 'Ё')
+    .replace(/yo/g, 'ё')
+    .replace(/Yu/g, 'Ю')
+    .replace(/yu/g, 'ю')
+    .replace(/Ya/g, 'Я')
+    .replace(/ya/g, 'я')
+    .replace(/Ye/g, 'Е')
+    .replace(/ye/g, 'е');
+
+  const map: Record<string, string> = {
+    A: 'А', a: 'а', B: 'Б', b: 'б', D: 'Д', d: 'д', E: 'Э', e: 'э',
+    F: 'Ф', f: 'ф', G: 'Г', g: 'г', H: 'Ҳ', h: 'ҳ', I: 'И', i: 'и',
+    J: 'Ж', j: 'ж', K: 'К', k: 'к', L: 'Л', l: 'л', M: 'М', m: 'м',
+    N: 'Н', n: 'н', O: 'О', o: 'о', P: 'П', p: 'п', Q: 'Қ', q: 'қ',
+    R: 'Р', r: 'р', S: 'С', s: 'с', T: 'Т', t: 'т', U: 'У', u: 'у',
+    V: 'В', v: 'в', X: 'Х', x: 'х', Y: 'Й', y: 'й', Z: 'З', z: 'з',
+    "'": 'ъ',
+  };
+  return s.replace(/[A-Za-z']/g, (ch) => map[ch] ?? ch);
+}
+
+function uzLatinToTurkishForTts(input: string): string {
+  return input
+    .replace(/[‘’`ʻʼ]/g, "'")
+    .replace(/O'/g, 'Ö')
+    .replace(/o'/g, 'ö')
+    .replace(/G'/g, 'Ğ')
+    .replace(/g'/g, 'ğ')
+    .replace(/Sh/g, 'Ş')
+    .replace(/sh/g, 'ş')
+    .replace(/Ch/g, 'Ç')
+    .replace(/ch/g, 'ç')
+    .replace(/X/g, 'H')
+    .replace(/x/g, 'h')
+    .replace(/Q/g, 'K')
+    .replace(/q/g, 'k');
+}
+
+function waitForVoices(timeoutMs = 700): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return Promise.resolve([]);
   }
-  return voices[0] || null;
+  const existing = window.speechSynthesis.getVoices();
+  if (existing.length > 0) return Promise.resolve(existing);
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => {
+      resolve(window.speechSynthesis.getVoices());
+    }, timeoutMs);
+    const onChange = () => {
+      const list = window.speechSynthesis.getVoices();
+      if (list.length > 0) {
+        window.clearTimeout(timer);
+        window.speechSynthesis.removeEventListener('voiceschanged', onChange);
+        resolve(list);
+      }
+    };
+    window.speechSynthesis.addEventListener('voiceschanged', onChange);
+  });
+}
+
+function pickBestBrowserVoice(
+  voices: SpeechSynthesisVoice[],
+  lang: AppLang
+): { voice: SpeechSynthesisVoice | null; mode: 'uz' | 'tr' | 'ru' | 'en' } {
+  if (!voices.length) return { voice: null, mode: lang === 'ru' ? 'ru' : lang === 'en' ? 'en' : 'uz' };
+
+  // Prefer natural neural/cloud voices over robotic espeak-ng/festival on Linux
+  const scoreVoice = (v: SpeechSynthesisVoice): number => {
+    const n = v.name.toLowerCase();
+    let s = 0;
+    if (n.includes('google') || n.includes('natural') || n.includes('microsoft') || n.includes('neural')) s += 20;
+    if (n.includes('samantha') || n.includes('milena') || n.includes('yelda') || n.includes('katya')) s += 15;
+    if (!v.localService) s += 8;
+    if (n.includes('espeak') || n.includes('festival') || n.includes('mbrola')) s -= 30;
+    return s;
+  };
+
+  const findBest = (prefixes: string[]) => {
+    const matches = voices.filter((v) =>
+      prefixes.some((p) => v.lang.toLowerCase().startsWith(p.toLowerCase()))
+    );
+    if (!matches.length) return null;
+    matches.sort((a, b) => scoreVoice(b) - scoreVoice(a));
+    return matches[0];
+  };
+
+  if (lang === 'ru') {
+    return { voice: findBest(['ru-RU', 'ru']) ?? voices[0], mode: 'ru' };
+  }
+  if (lang === 'en') {
+    return { voice: findBest(['en-US', 'en-GB', 'en']) ?? voices[0], mode: 'en' };
+  }
+
+  // Uzbek priority: native uz-UZ -> Turkish (closest Latin phonetics) -> Russian + Cyrillic transliteration
+  const uzVoice = findBest(['uz-UZ', 'uz']);
+  if (uzVoice) return { voice: uzVoice, mode: 'uz' };
+
+  const ruVoice = findBest(['ru-RU', 'ru']);
+  const trVoice = findBest(['tr-TR', 'tr']);
+  if (trVoice && scoreVoice(trVoice) >= (ruVoice ? scoreVoice(ruVoice) : -99)) {
+    return { voice: trVoice, mode: 'tr' };
+  }
+  if (ruVoice) return { voice: ruVoice, mode: 'ru' };
+  if (trVoice) return { voice: trVoice, mode: 'tr' };
+  return { voice: voices[0] || null, mode: 'en' };
 }
 
 export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
@@ -157,19 +274,36 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
   }, [stopPlayback]);
 
   const speakBrowserFallback = useCallback(
-    (text: string): Promise<void> =>
-      new Promise((resolve) => {
-        if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) {
-          resolve();
-          return;
-        }
+    async (rawText: string): Promise<void> => {
+      const clean = stripForSpeech(rawText);
+      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !clean) {
+        return;
+      }
+      const voices = await waitForVoices();
+      const { voice, mode } = pickBestBrowserVoice(voices, lang);
+
+      // Adapt Uzbek Latin text so non-Uzbek voices pronounce words clearly instead of garbling
+      const textToSpeak =
+        lang === 'uz' && mode === 'ru'
+          ? uzLatinToCyrillicForTts(clean)
+          : lang === 'uz' && mode === 'tr'
+            ? uzLatinToTurkishForTts(clean)
+            : clean;
+
+      await new Promise<void>((resolve) => {
         try {
           window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(text);
-          const v = pickBestBrowserVoice(lang);
-          if (v) utter.voice = v;
-          utter.lang = lang === 'ru' ? 'ru-RU' : lang === 'en' ? 'en-US' : 'uz-UZ';
-          utter.rate = 1.02;
+          const utter = new SpeechSynthesisUtterance(textToSpeak);
+          if (voice) utter.voice = voice;
+          utter.lang =
+            mode === 'ru'
+              ? 'ru-RU'
+              : mode === 'tr'
+                ? 'tr-TR'
+                : mode === 'en'
+                  ? 'en-US'
+                  : 'uz-UZ';
+          utter.rate = 0.92;
           utter.pitch = 1.0;
 
           if (synthPulseTimerRef.current !== null) {
@@ -193,7 +327,8 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
         } catch {
           resolve();
         }
-      }),
+      });
+    },
     [lang]
   );
 

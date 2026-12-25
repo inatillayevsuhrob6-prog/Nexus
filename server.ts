@@ -1022,7 +1022,8 @@ async function callGroqChat(
 async function transcribeWithGroq(
   audioBuffer: ArrayBuffer,
   filename: string,
-  mimeType = 'audio/ogg'
+  mimeType = 'audio/ogg',
+  languageHint?: string
 ): Promise<string> {
   const groqKey = getGroqApiKey();
   if (!groqKey) {
@@ -1037,6 +1038,9 @@ async function transcribeWithGroq(
   for (const model of candidates) {
     const form = new FormData();
     form.append('model', model);
+    if (languageHint && /^[a-z]{2}$/.test(languageHint)) {
+      form.append('language', languageHint);
+    }
     form.append('file', new Blob([audioBuffer], { type: mimeType || 'audio/ogg' }), filename);
 
     const response = await fetch(GROQ_TRANSCRIBE_URL, {
@@ -5014,37 +5018,56 @@ async function startServer() {
       (channelTitle ? ` Channel: ${channelTitle}.` : '') +
       (note ? ` Extra note from owner: ${note}` : '');
 
-    const parseVisionJson = (rawText: string) => {
+    const parseVisionOutput = (rawText: string) => {
       const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
-      const parsed = JSON.parse(cleaned) as {
-        summary?: string;
-        content?: string;
-        hookTitle?: string;
-        ctaLine?: string;
-      };
-      const content = String(parsed.content ?? '').trim();
-      if (!content) throw new Error('Empty content');
+      try {
+        const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+        const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned) as {
+          summary?: string;
+          content?: string;
+          hookTitle?: string;
+          ctaLine?: string;
+        };
+        const content = String(parsed.content ?? '').trim();
+        if (content) {
+          return {
+            summary: String(parsed.summary ?? '').trim() || 'Yuklangan mahsulot rasmi tahlil qilindi.',
+            content,
+            hookTitle: String(parsed.hookTitle ?? '').trim().slice(0, 42) || 'TAYYOR BO‘LDI!',
+            ctaLine: String(parsed.ctaLine ?? '').trim().slice(0, 60) || 'Buyurtma bering!',
+          };
+        }
+      } catch {
+        // Fall through to plain text wrapping
+      }
+      if (cleaned.length < 15) throw new Error('Empty content');
       return {
-        summary: String(parsed.summary ?? '').trim() || 'Yuklangan mahsulot rasmi tahlil qilindi.',
-        content,
-        hookTitle: String(parsed.hookTitle ?? '').trim().slice(0, 42) || 'TAYYOR BO‘LDI!',
-        ctaLine: String(parsed.ctaLine ?? '').trim().slice(0, 60) || 'Buyurtma bering!',
+        summary: cleaned.split(/[.!?\n]/)[0].trim().slice(0, 180) || 'Yuklangan mahsulot rasmi tahlil qilindi.',
+        content: cleaned,
+        hookTitle: 'TAYYOR BO‘LDI!',
+        ctaLine: 'Buyurtma bering!',
       };
     };
 
     const groqKey = getGroqApiKey();
+    let lastVisionError = '';
     if (groqKey) {
-      const visionCandidates = [
+      const visionCandidates: string[] = [
+        'qwen/qwen3.8-27b',
         'meta-llama/llama-4-scout-17b-16e-instruct',
         'meta-llama/llama-4-maverick-17b-128e-instruct',
-        'llama-3.2-11b-vision-preview',
-        'llama-3.2-90b-vision-preview',
       ];
       try {
-        const discovered = await discoverGroqModels(groqKey);
+        const discovered = await discoverGroqModels(groqKey, true);
         for (const id of discovered.chatModels) {
-          if (/vision|scout|maverick/i.test(id) && !visionCandidates.includes(id)) {
+          if (/vision|qwen.*(3\.|vl)|scout|maverick|llama-4|pixtral|llava/i.test(id) && !visionCandidates.includes(id)) {
             visionCandidates.unshift(id);
+          }
+        }
+        // Keep a couple of newest discovered models as last-resort candidates if Groq renamed its vision model
+        for (const id of discovered.chatModels.slice(0, 4)) {
+          if (!visionCandidates.includes(id)) {
+            visionCandidates.push(id);
           }
         }
       } catch {
@@ -5058,39 +5081,62 @@ async function startServer() {
         contentParts.push({ type: 'image_url', image_url: { url: img } });
       }
 
-      for (const model of visionCandidates.slice(0, 5)) {
+      const tryGroqVision = async (model: string, useJsonFormat: boolean) => {
+        const body: Record<string, unknown> = {
+          model,
+          temperature: 0.6,
+          max_tokens: 900,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: contentParts },
+          ],
+        };
+        if (useJsonFormat) {
+          body.response_format = { type: 'json_object' };
+        }
+        return fetch(GROQ_CHAT_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+            'User-Agent': 'nexus-ai-manager/1.0',
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(25_000),
+        });
+      };
+
+      for (const model of visionCandidates.slice(0, 8)) {
         try {
-          const r = await fetch(GROQ_CHAT_URL, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${groqKey}`,
-              'User-Agent': 'nexus-ai-manager/1.0',
-            },
-            body: JSON.stringify({
-              model,
-              temperature: 0.6,
-              max_tokens: 900,
-              response_format: { type: 'json_object' },
-              messages: [
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: contentParts },
-              ],
-            }),
-            signal: AbortSignal.timeout(25_000),
-          });
-          if (!r.ok) continue;
+          let r = await tryGroqVision(model, true);
+          if (!r.ok && r.status === 400) {
+            const errTxt = await r.text();
+            if (/response_format|json_object/i.test(errTxt)) {
+              r = await tryGroqVision(model, false);
+            } else {
+              lastVisionError = `${model}: ${errTxt.slice(0, 140)}`;
+              continue;
+            }
+          }
+          if (!r.ok) {
+            const errTxt = await r.text().catch(() => '');
+            lastVisionError = `${model} (${r.status}): ${errTxt.slice(0, 120)}`;
+            continue;
+          }
           const payload = (await r.json()) as {
             choices?: Array<{ message?: { content?: string } }>;
           };
           const reply = payload.choices?.[0]?.message?.content?.trim();
           if (!reply) continue;
-          const out = parseVisionJson(reply);
+          const out = parseVisionOutput(reply);
           res.json({ ...out, provider: `groq-vision:${model}` });
           return;
-        } catch {
-          // try next vision model
+        } catch (err) {
+          lastVisionError = `${model}: ${err instanceof Error ? err.message : 'failed'}`;
         }
+      }
+      if (lastVisionError) {
+        console.warn('[VISION] Groq vision attempts failed:', lastVisionError);
       }
     }
 
@@ -5120,18 +5166,20 @@ async function startServer() {
         });
         const txt = response.text?.trim();
         if (txt) {
-          const out = parseVisionJson(txt);
+          const out = parseVisionOutput(txt);
           res.json({ ...out, provider: 'gemini-vision' });
           return;
         }
       } catch (err) {
-        console.warn('[VISION] Gemini fallback error:', err instanceof Error ? err.message : err);
+        lastVisionError = err instanceof Error ? err.message : String(err);
+        console.warn('[VISION] Gemini fallback error:', lastVisionError);
       }
     }
 
     res.status(400).json({
-      error:
-        'Rasmni tahlil qilish uchun bepul Vision API kaliti kerak (GROQ_API_KEY yoki GEMINI_API_KEY). Settings → Secrets da kalitni tekshiring.',
+      error: groqKey || gemKey
+        ? `Rasmni tahlil qilib bo‘lmadi (${lastVisionError || 'Vision modeli javob bermadi'}). Serverda (Alwaysdata → Web → Sites → ⚙ → Environment) GROQ_API_KEY yoki GEMINI_API_KEY ni tekshiring.`
+        : 'Serverda GROQ_API_KEY yoki GEMINI_API_KEY topilmadi. Xavfsizlik uchun kalitlar sayt ichiga emas, Alwaysdata → Web → Sites → ⚙ → Environment ga kiritiladi.',
     });
   });
 
@@ -5316,7 +5364,7 @@ async function startServer() {
             : 'webm';
       const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
       try {
-        userTranscript = (await transcribeWithGroq(ab, `voice.${ext}`, rawMime)).trim();
+        userTranscript = (await transcribeWithGroq(ab, `voice.${ext}`, rawMime, lang)).trim();
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Ovozni tanib bo‘lmadi.';
         res.status(400).json({ error: msg });
@@ -5348,6 +5396,13 @@ async function startServer() {
       `${langRule} ` +
       `Muhim: javobni oddiy og‘zaki nutq kabi yoz (1–3 qisqa jumla). Hech qanday Markdown (*, #, _), HTML teglari yoki uzun ro‘yxat ishlatma — bu matn to‘g‘ridan-to‘g‘ri ovozda o‘qiladi.`;
 
+    const stripEmojis = (txt: string) =>
+      txt
+        .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
+        .replace(/[«»""„]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
     let reply = '';
     try {
       const result = await generateUnifiedReply(systemInstruction, userTranscript, history);
@@ -5364,19 +5419,28 @@ async function startServer() {
       return;
     }
 
+    const spokenText = stripEmojis(reply).replace(/[‘’`]/g, "'");
+
     // Optional ultra-natural Gemini TTS voice when GEMINI_API_KEY is available
     let audioBase64: string | null = null;
     let audioMime: string | null = null;
+    let ttsEngine: 'gemini' | 'browser' = 'browser';
     const gemKey = getGeminiApiKey();
-    if (gemKey && reply) {
+    if (gemKey && spokenText) {
       try {
         const ai = new GoogleGenAI({
           apiKey: gemKey,
           httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
         });
+        const ttsPrompt =
+          lang === 'ru'
+            ? `Прочитай это чётко, разборчиво, естественным и тёплым голосом в спокойном темпе:\n${spokenText}`
+            : lang === 'en'
+              ? `Read this clearly, crisply, and naturally at a calm conversational pace:\n${spokenText}`
+              : `Quyidagi o'zbekcha matnni juda aniq, ravon, tiniq talaffuz bilan, shoshilmasdan tabiiy ovozda o'qib ber:\n${spokenText}`;
         const ttsRes = await ai.models.generateContent({
           model: 'gemini-2.5-flash-preview-tts',
-          contents: [{ role: 'user', parts: [{ text: reply }] }],
+          contents: [{ role: 'user', parts: [{ text: ttsPrompt }] }],
           config: {
             responseModalities: ['AUDIO'],
             speechConfig: {
@@ -5400,9 +5464,10 @@ async function startServer() {
             audioBase64 = inline.data;
             audioMime = mime;
           }
+          ttsEngine = 'gemini';
         }
-      } catch {
-        // Gracefully fall back to browser speechSynthesis
+      } catch (err) {
+        console.warn('[LIVE VOICE TTS] Gemini fallback to browser:', err instanceof Error ? err.message : err);
         audioBase64 = null;
         audioMime = null;
       }
@@ -5414,6 +5479,7 @@ async function startServer() {
       reply,
       audioBase64,
       audioMime,
+      ttsEngine,
     });
   });
 
