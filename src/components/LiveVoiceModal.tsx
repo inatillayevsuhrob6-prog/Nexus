@@ -44,41 +44,47 @@ function stripForSpeech(text: string): string {
 }
 
 function uzLatinToCyrillicForTts(input: string): string {
-  const s = input
+  // Standard Russian Cyrillic phonetic mapping so Russian browser voices never mute/garble ў, қ, ғ, ҳ, or ъ
+  const normalized = input
     .replace(/[‘’`ʻʼ]/g, "'")
-    .replace(/O'Z/g, 'ЎЗ')
-    .replace(/o'z/g, 'ўз')
-    .replace(/O'/g, 'Ў')
-    .replace(/o'/g, 'ў')
-    .replace(/G'/g, 'Ғ')
-    .replace(/g'/g, 'ғ')
+    .replace(/O'/g, 'О')
+    .replace(/o'/g, 'о')
+    .replace(/G'/g, 'Г')
+    .replace(/g'/g, 'г')
     .replace(/Sh/g, 'Ш')
     .replace(/SH/g, 'Ш')
     .replace(/sh/g, 'ш')
     .replace(/Ch/g, 'Ч')
     .replace(/CH/g, 'Ч')
     .replace(/ch/g, 'ч')
-    .replace(/Ng/g, 'Нг')
-    .replace(/ng/g, 'нг')
     .replace(/Yo/g, 'Ё')
+    .replace(/YO/g, 'Ё')
     .replace(/yo/g, 'ё')
     .replace(/Yu/g, 'Ю')
+    .replace(/YU/g, 'Ю')
     .replace(/yu/g, 'ю')
     .replace(/Ya/g, 'Я')
+    .replace(/YA/g, 'Я')
     .replace(/ya/g, 'я')
     .replace(/Ye/g, 'Е')
-    .replace(/ye/g, 'е');
+    .replace(/YE/g, 'Е')
+    .replace(/ye/g, 'е')
+    .replace(/Ng/g, 'Нг')
+    .replace(/ng/g, 'нг')
+    // Word-initial e sounds like Э, mid-word e sounds like Е
+    .replace(/(^|[\s(\["'«-])E/g, '$1Э')
+    .replace(/(^|[\s(\["'«-])e/g, '$1э');
 
   const map: Record<string, string> = {
-    A: 'А', a: 'а', B: 'Б', b: 'б', D: 'Д', d: 'д', E: 'Э', e: 'э',
-    F: 'Ф', f: 'ф', G: 'Г', g: 'г', H: 'Ҳ', h: 'ҳ', I: 'И', i: 'и',
+    A: 'А', a: 'а', B: 'Б', b: 'б', D: 'Д', d: 'д', E: 'Е', e: 'е',
+    F: 'Ф', f: 'ф', G: 'Г', g: 'г', H: 'Х', h: 'х', I: 'И', i: 'и',
     J: 'Ж', j: 'ж', K: 'К', k: 'к', L: 'Л', l: 'л', M: 'М', m: 'м',
-    N: 'Н', n: 'н', O: 'О', o: 'о', P: 'П', p: 'п', Q: 'Қ', q: 'қ',
+    N: 'Н', n: 'н', O: 'О', o: 'о', P: 'П', p: 'п', Q: 'К', q: 'к',
     R: 'Р', r: 'р', S: 'С', s: 'с', T: 'Т', t: 'т', U: 'У', u: 'у',
     V: 'В', v: 'в', X: 'Х', x: 'х', Y: 'Й', y: 'й', Z: 'З', z: 'з',
-    "'": 'ъ',
+    "'": '',
   };
-  return s.replace(/[A-Za-z']/g, (ch) => map[ch] ?? ch);
+  return normalized.replace(/[A-Za-z']/g, (ch) => map[ch] ?? ch);
 }
 
 function uzLatinToTurkishForTts(input: string): string {
@@ -303,7 +309,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
                 : mode === 'en'
                   ? 'en-US'
                   : 'uz-UZ';
-          utter.rate = 0.92;
+          utter.rate = 0.96;
           utter.pitch = 1.0;
 
           if (synthPulseTimerRef.current !== null) {
@@ -335,9 +341,17 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
   const playBase64Audio = useCallback(
     (base64: string, mime: string): Promise<void> =>
       new Promise((resolve) => {
+        let blobUrl: string | null = null;
         try {
-          const url = `data:${mime};base64,${base64}`;
-          const audio = new Audio(url);
+          const binary = atob(base64);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+          }
+          const blob = new Blob([bytes], { type: mime || 'audio/wav' });
+          blobUrl = URL.createObjectURL(blob);
+          const audio = new Audio(blobUrl);
+          audio.volume = 1;
           activeAudioElRef.current = audio;
 
           if (synthPulseTimerRef.current !== null) {
@@ -357,6 +371,10 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
             if (activeAudioElRef.current === audio) {
               activeAudioElRef.current = null;
             }
+            if (blobUrl) {
+              URL.revokeObjectURL(blobUrl);
+              blobUrl = null;
+            }
             targetLevelRef.current = 0;
             resolve();
           };
@@ -364,6 +382,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
           audio.onerror = done;
           audio.play().catch(done);
         } catch {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
           resolve();
         }
       }),

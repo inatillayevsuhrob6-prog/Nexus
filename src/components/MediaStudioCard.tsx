@@ -410,6 +410,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           videoBase64,
           mimeType: videoResult.mimeType,
           fileName: `nexus_edit.${videoResult.extension}`,
+          durationSec: videoResult.durationSec,
         }),
       });
       const data = (await res.json()) as {
@@ -870,7 +871,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md disabled:opacity-50"
               >
                 {publishingVideo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                <span>{publishingVideo ? 'Yuborilmoqda...' : 'Telegram kanalga yuborish'}</span>
+                <span>{publishingVideo ? 'MP4 tayyorlanib yuborilmoqda...' : 'Telegram kanalga yuborish'}</span>
               </button>
             </div>
           </div>

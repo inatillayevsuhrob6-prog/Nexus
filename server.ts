@@ -1,12 +1,17 @@
 import 'dotenv/config';
 import express, { NextFunction, Request, Response } from 'express';
+import { execFile } from 'child_process';
 import crypto from 'crypto';
 import dns from 'dns';
 import fs from 'fs';
 import http from 'http';
 import net from 'net';
+import os from 'os';
 import path from 'path';
+import { promisify } from 'util';
 import JSZip from 'jszip';
+
+const execFileAsync = promisify(execFile);
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { createChannelStatsChartPng, type ChartPoint } from './serverCharts.ts';
@@ -3414,6 +3419,26 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 continue;
               }
 
+              if (cbData.startsWith('botsched_cancel:')) {
+                const schedId = cbData.slice('botsched_cancel:'.length);
+                const target = scheduledPostItems.get(schedId);
+                if (target && !target.sent) {
+                  scheduledPostItems.delete(schedId);
+                  saveRuntimeChannels();
+                  await tgCall('sendMessage', {
+                    chat_id: chatId,
+                    parse_mode: 'HTML',
+                    text: `🗑 Rejalashtirilgan post bekor qilindi: <code>${schedId}</code>`,
+                  });
+                } else {
+                  await tgCall('sendMessage', {
+                    chat_id: chatId,
+                    text: '⚠️ Bu rejalashtirilgan post topilmadi yoki allaqachon joylangan.',
+                  });
+                }
+                continue;
+              }
+
               const moodPromptsByLang: Record<BotLang, Record<string, string>> = {
                 uz: {
                   'mood:good': "Bugun kayfiyatim juda yaxshi! Menga qisqa ilhomlantiruvchi va samarali kun tilagi aytib, bugungi kanal postlari bo'yicha yordam taklif qil.",
@@ -3599,7 +3624,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 if (filePath) {
                   const audioRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
                   const buf = await audioRes.arrayBuffer();
-                  text = await transcribeWithGroq(buf, 'voice.ogg');
+                  text = await transcribeWithGroq(buf, 'voice.ogg', 'audio/ogg', botLanguage);
                 }
               } catch (voiceErr) {
                 console.error('Telegram voice transcribe error:', voiceErr);
@@ -3946,6 +3971,229 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               continue;
             }
 
+            // Execute natural-language admin commands (text or voice) directly from Telegram!
+            try {
+              const parsedCmd = await parseAdminCommandIntent(text, botLanguage);
+
+              if (parsedCmd.intent === 'stop_all') {
+                globalStopAll = true;
+                saveRuntimeChannels();
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  parse_mode: 'HTML',
+                  text: '⏸ <b>Avtomatik rejalashtirilgan postlar va 07:00 hisobotlar vaqtincha to‘xtatildi.</b>\nDavom ettirish uchun: <code>davom ettir</code>',
+                });
+                continue;
+              }
+
+              if (parsedCmd.intent === 'resume_all') {
+                globalStopAll = false;
+                saveRuntimeChannels();
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  parse_mode: 'HTML',
+                  text: '▶️ <b>Bot avtomatik ishlashi qayta yoqildi!</b>',
+                });
+                continue;
+              }
+
+              if (parsedCmd.intent === 'send_report') {
+                await sendMorningGreetingAndStats(token, Array.from(allowedOwners), {
+                  respectStopAll: false,
+                  language: botLanguage,
+                });
+                continue;
+              }
+
+              if (parsedCmd.intent === 'list_channels') {
+                const list = Array.from(connectedChannels.values()).filter((c) => c.connected);
+                if (list.length === 0) {
+                  await tgCall('sendMessage', {
+                    chat_id: msg.chat.id,
+                    text: '📭 Hozircha ulangan kanal yo‘q. Ulash uchun: /connect @kanal_nomi',
+                  });
+                } else {
+                  const lines = list
+                    .map((c, i) => `${i + 1}. <b>${c.title}</b> ${c.username ? `(@${c.username})` : ''} — <code>${c.chatId}</code>`)
+                    .join('\n');
+                  await tgCall('sendMessage', {
+                    chat_id: msg.chat.id,
+                    parse_mode: 'HTML',
+                    text: `📢 <b>Ulangan kanallar (${list.length}):</b>\n\n${lines}`,
+                  });
+                }
+                continue;
+              }
+
+              if (parsedCmd.intent === 'create_reminder') {
+                const directParsed = parseTashkentReminderInput(text.replace(/^\/eslatma\s*/i, ''));
+                const remindAtMs = parsedCmd.scheduledMs ?? directParsed?.remindAtMs ?? null;
+                if (!remindAtMs || remindAtMs <= Date.now()) {
+                  await tgCall('sendMessage', {
+                    chat_id: msg.chat.id,
+                    parse_mode: 'HTML',
+                    text:
+                      '⏰ Eslatma vaqtini aniqroq yozing. Masalan:\n' +
+                      '• <code>soat 18:30 da choy ichish deb eslat</code>\n' +
+                      '• <code>+30m hisobot tekshirish deb eslat</code>\n' +
+                      '• <code>ertaga 09:00 da majlis</code>',
+                  });
+                  continue;
+                }
+                const remText =
+                  parsedCmd.topic
+                    .replace(/^(eslat|eslatma|напомни|remind\s*me)\s*(ki|qil|что|to)?\s*/i, '')
+                    .trim() ||
+                  directParsed?.text ||
+                  text;
+                const label = formatTashkentLabel(remindAtMs);
+                const id = crypto.randomBytes(3).toString('hex');
+                reminderItems.set(id, {
+                  id,
+                  ownerId: userId,
+                  text: remText,
+                  remindAtMs,
+                  remindAtLabel: label,
+                  sent: false,
+                  createdAt: new Date().toISOString(),
+                });
+                saveRuntimeChannels();
+                const safeRem = remText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  parse_mode: 'HTML',
+                  text:
+                    `✅ <b>Eslatma saqlandi!</b>\n` +
+                    `🕒 Vaqt: <code>${label}</code> (Toshkent)\n` +
+                    `📝 Matn: ${safeRem}\n` +
+                    `🆔 ID: <code>${id}</code>`,
+                });
+                continue;
+              }
+
+              if (
+                parsedCmd.intent === 'prepare_post' ||
+                parsedCmd.intent === 'schedule_post' ||
+                parsedCmd.intent === 'publish_post'
+              ) {
+                const postTopic = parsedCmd.topic || text;
+                const activeCh = Array.from(connectedChannels.values()).filter((c) => c.connected);
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text: `✍️ "${postTopic.slice(0, 80)}" mavzusida post tayyorlayapman...`,
+                });
+
+                const generated = await generateSmartChannelPost({
+                  lang: botLanguage,
+                  preset: 'professional',
+                  topic: postTopic,
+                  channelTitle: activeCh[0]?.title,
+                  botToken: token,
+                });
+                let topicImageDataUrl: string | null = null;
+                try {
+                  const imgRes = await generateTopicImage(
+                    generated.imageTopicHint || postTopic,
+                    generated.reply,
+                    'professional'
+                  );
+                  topicImageDataUrl = imgRes.imageDataUrl;
+                } catch {
+                  // text-only fallback
+                }
+
+                // If user asked to schedule with a clear future time and a channel is connected, schedule it directly!
+                if (
+                  parsedCmd.intent === 'schedule_post' &&
+                  parsedCmd.scheduledMs &&
+                  parsedCmd.scheduledMs > Date.now() &&
+                  activeCh.length > 0
+                ) {
+                  const targetCh = activeCh[0];
+                  const schedId = crypto.randomBytes(4).toString('hex');
+                  const label = formatTashkentLabel(parsedCmd.scheduledMs);
+                  scheduledPostItems.set(schedId, {
+                    id: schedId,
+                    channelId: targetCh.chatId,
+                    channelTitle: targetCh.title,
+                    content: generated.reply,
+                    imageDataUrl: topicImageDataUrl,
+                    scheduledAtMs: parsedCmd.scheduledMs,
+                    scheduledAtLabel: label,
+                    sent: false,
+                    createdAt: new Date().toISOString(),
+                  });
+                  saveRuntimeChannels();
+                  const schedHtml =
+                    `${formatTelegramHtml(generated.reply)}\n\n—\n` +
+                    `⏰ <b>Rejalashtirildi:</b> <code>${label}</code> (Toshkent)\n` +
+                    `📢 Kanal: <b>${targetCh.title}</b>`;
+                  const schedButtons = {
+                    inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: `botsched_cancel:${schedId}` }]],
+                  };
+                  const mImg = topicImageDataUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+                  if (mImg && schedHtml.length <= 1024) {
+                    const mime = mImg[1];
+                    const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : 'png';
+                    const form = new FormData();
+                    form.append('chat_id', String(msg.chat.id));
+                    form.append('caption', schedHtml);
+                    form.append('parse_mode', 'HTML');
+                    form.append('reply_markup', JSON.stringify(schedButtons));
+                    form.append('photo', new Blob([new Uint8Array(Buffer.from(mImg[2], 'base64'))], { type: mime }), `sched.${ext}`);
+                    await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: 'POST', body: form });
+                  } else {
+                    await tgCall('sendMessage', {
+                      chat_id: msg.chat.id,
+                      text: schedHtml.slice(0, 4000),
+                      parse_mode: 'HTML',
+                      reply_markup: schedButtons,
+                    });
+                  }
+                  continue;
+                }
+
+                // Otherwise send draft with 1-tap publish / cancel buttons
+                const draftKey = `${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+                botPendingDrafts.set(draftKey, {
+                  topic: postTopic,
+                  content: generated.reply,
+                  imageDataUrl: topicImageDataUrl,
+                });
+                const draftHtml = `${formatTelegramHtml(generated.reply)}\n\n—\n📌 <i>Tasdiqlash kutilmoqda</i>`;
+                const draftButtons = {
+                  inline_keyboard: [
+                    [
+                      { text: '✅ Kanalga joylash', callback_data: `botpost_pub:${draftKey}` },
+                      { text: '❌ Bekor qilish', callback_data: `botpost_cancel:${draftKey}` },
+                    ],
+                  ],
+                };
+                const matchImg = topicImageDataUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+                if (matchImg && draftHtml.length <= 1024) {
+                  const mime = matchImg[1];
+                  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : 'png';
+                  const form = new FormData();
+                  form.append('chat_id', String(msg.chat.id));
+                  form.append('caption', draftHtml);
+                  form.append('parse_mode', 'HTML');
+                  form.append('reply_markup', JSON.stringify(draftButtons));
+                  form.append('photo', new Blob([new Uint8Array(Buffer.from(matchImg[2], 'base64'))], { type: mime }), `draft.${ext}`);
+                  await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: 'POST', body: form });
+                } else {
+                  await tgCall('sendMessage', {
+                    chat_id: msg.chat.id,
+                    text: draftHtml.slice(0, 4000),
+                    parse_mode: 'HTML',
+                    reply_markup: draftButtons,
+                  });
+                }
+                continue;
+              }
+            } catch (cmdErr) {
+              console.warn('[BOT] Natural command handler fallback:', cmdErr instanceof Error ? cmdErr.message : cmdErr);
+            }
+
             const history = ownerHistories.get(userId) ?? [];
             try {
               const chatSysPrompt =
@@ -3953,7 +4201,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                   ? 'Ты NEXUS AI MANAGER — личный AI-ассистент и дружелюбный собеседник OWNER. Отвечай естественно и тепло.'
                   : botLanguage === 'en'
                     ? 'You are NEXUS AI MANAGER — the personal AI assistant and friendly companion of OWNER. Reply naturally and warmly.'
-                    : "Sen NEXUS AI MANAGER — OWNER ning shaxsiy AI yordamchisi va do'stona suhbatdoshisan. Tabiiy va samimiy o'zbek tilida javob ber.";
+                    : "Sen NEXUS AI MANAGER — OWNER ning shaxsiy AI yordamchisi va do'stona suhbatdoshisan. FAQAT sof, tabiiy va samimiy o'zbek (lotin) tilida javob ber. Turkcha yoki begona so'zlar ishlatma.";
               const { reply } = await generateUnifiedReply(
                 chatSysPrompt,
                 text,
@@ -4136,7 +4384,7 @@ function addDirToZip(zip: JSZip, dirPath: string, zipBase: string): void {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '35mb' }));
 
   const bridgeStatus = startTelegramBridgeIfConfigured();
 
@@ -5010,7 +5258,7 @@ async function startServer() {
     const systemPrompt =
       `You are an expert social media copywriter and visual product analyst. ` +
       `Carefully inspect the uploaded photo(s) (for example: baked goods/pastry, cake, food, clothing, gadget, etc.) and write an authentic, warm, appetizing Telegram channel post announcing it as ready/fresh (for example in Uzbek style: "Mana mahsulotimiz tayyor bo‘ldi! ..."). ` +
-      `Write ALL output strictly in ${langName}. Do NOT invent fake prices or fake phone numbers — only use details visible in the photo or provided in the user note. ` +
+      `Write ALL output strictly in pure ${langName}. ${postLang === 'uz' ? 'NEVER mix in Turkish words (like atıştırmalık, güzel, harika, lezzetli) or Russian words — use authentic Uzbek Latin words like pishiriqlar, shirinliklar, mazali, ajoyib, tayyor bo‘ldi.' : ''} Do NOT invent fake prices or fake phone numbers — only use details visible in the photo or provided in the user note. ` +
       `Return ONLY valid JSON: {"summary":"1-2 sentence honest description of what is in the photo","content":"ready-to-publish Telegram post using light HTML <b>/<i>/\\n and fitting emojis (no Markdown **)","hookTitle":"SHORT 2-4 WORD UPPERCASE TITLE FOR VIDEO OVERLAY","ctaLine":"Short 2-5 word call to action for video outro"}.`;
 
     const userText =
@@ -5193,8 +5441,9 @@ async function startServer() {
     const numChannelId = Number(req.body?.channelId);
     const rawBase64 = String(req.body?.videoBase64 ?? '').trim();
     const rawCaption = String(req.body?.caption ?? '').trim();
-    const mimeType = String(req.body?.mimeType ?? 'video/mp4').split(';')[0].trim() || 'video/mp4';
-    const fileName = String(req.body?.fileName ?? 'nexus_phonk.mp4').replace(/[^a-zA-Z0-9._-]/g, '_') || 'nexus_phonk.mp4';
+    const incomingMime = String(req.body?.mimeType ?? 'video/webm').split(';')[0].trim() || 'video/webm';
+    const incomingName = String(req.body?.fileName ?? 'nexus_edit.webm').replace(/[^a-zA-Z0-9._-]/g, '_') || 'nexus_edit.webm';
+    const fallbackDuration = Number(req.body?.durationSec);
 
     if (!Number.isInteger(numChannelId) || numChannelId === 0) {
       res.status(400).json({ error: 'Avval yuqoridan Telegram kanalni tanlang.' });
@@ -5205,15 +5454,22 @@ async function startServer() {
       return;
     }
 
-    const videoBuf = Buffer.from(rawBase64, 'base64');
-    if (videoBuf.length === 0) {
+    const rawVideoBuf = Buffer.from(rawBase64, 'base64');
+    if (rawVideoBuf.length === 0) {
       res.status(400).json({ error: 'Video faylini o‘qib bo‘lmadi.' });
       return;
     }
-    if (videoBuf.length > 18 * 1024 * 1024) {
-      res.status(400).json({ error: 'Video hajmi 18 MB dan oshmasligi kerak. Qisqaroq davomiylikni tanlang (8s yoki 12s).' });
+    if (rawVideoBuf.length > 26 * 1024 * 1024) {
+      res.status(400).json({ error: 'Video hajmi juda katta (26 MB dan oshdi). Qisqaroq davomiylikni tanlang.' });
       return;
     }
+
+    const inputExt = incomingName.toLowerCase().endsWith('.mp4') || incomingMime.includes('mp4') ? 'mp4' : 'webm';
+    const transcoded = await transcodeToTelegramMp4(
+      rawVideoBuf,
+      inputExt,
+      Number.isFinite(fallbackDuration) && fallbackDuration > 0 ? Math.round(fallbackDuration) : undefined
+    );
 
     const htmlCaption = rawCaption ? formatTelegramHtml(rawCaption).slice(0, 1024) : '';
     const plainCaption = rawCaption ? stripAllHtmlTags(rawCaption).slice(0, 1024) : '';
@@ -5222,13 +5478,23 @@ async function startServer() {
       const form = new FormData();
       form.append('chat_id', String(numChannelId));
       form.append('supports_streaming', 'true');
+      if (transcoded.width > 0) form.append('width', String(transcoded.width));
+      if (transcoded.height > 0) form.append('height', String(transcoded.height));
+      if (transcoded.duration > 0) form.append('duration', String(transcoded.duration));
       if (captionText) form.append('caption', captionText);
       if (useHtml && captionText) form.append('parse_mode', 'HTML');
-      form.append('video', new Blob([new Uint8Array(videoBuf)], { type: mimeType }), fileName);
+      if (transcoded.thumbBuf) {
+        form.append('thumbnail', new Blob([new Uint8Array(transcoded.thumbBuf)], { type: 'image/jpeg' }), 'thumb.jpg');
+      }
+      form.append(
+        'video',
+        new Blob([new Uint8Array(transcoded.videoBuf)], { type: transcoded.mimeType }),
+        transcoded.fileName
+      );
       const r = await fetch(`https://api.telegram.org/bot${token}/sendVideo`, {
         method: 'POST',
         body: form,
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(90_000),
       });
       return (await r.json()) as {
         ok: boolean;
@@ -5263,6 +5529,7 @@ async function startServer() {
         messageId: data.result.message_id,
         link,
         channelTitle: ch?.title || String(numChannelId),
+        transcodedToMp4: transcoded.transcoded,
       });
     } catch (err) {
       res.status(500).json({
@@ -5389,12 +5656,12 @@ async function startServer() {
         ? 'Отвечай живо, тепло и естественно на русском языке.'
         : lang === 'en'
           ? 'Speak warmly, naturally, and concisely in English.'
-          : "Jonli, samimiy va tabiiy o‘zbek tilida qisqa javob ber.";
+          : "Jonli, samimiy, sof o‘zbek (lotin) tilida qisqa javob ber. Turkcha yoki begona so‘zlar ishlatma.";
 
     const systemInstruction =
       `Sen NEXUS AI MANAGER — foydalanuvchi bilan JONLI OVOZLI suhbat olib borayotgan aqlli suhbatdoshsan. ` +
       `${langRule} ` +
-      `Muhim: javobni oddiy og‘zaki nutq kabi yoz (1–3 qisqa jumla). Hech qanday Markdown (*, #, _), HTML teglari yoki uzun ro‘yxat ishlatma — bu matn to‘g‘ridan-to‘g‘ri ovozda o‘qiladi.`;
+      `Muhim: javobni oddiy og‘zaki nutq kabi yoz (1–2 qisqa, tushunarli jumla). Hech qanday Markdown (*, #, _), emoji, HTML teglari yoki uzun ro‘yxat ishlatma — bu matn to‘g‘ridan-to‘g‘ri ovozda o‘qiladi.`;
 
     const stripEmojis = (txt: string) =>
       txt
@@ -5434,10 +5701,10 @@ async function startServer() {
         });
         const ttsPrompt =
           lang === 'ru'
-            ? `Прочитай это чётко, разборчиво, естественным и тёплым голосом в спокойном темпе:\n${spokenText}`
+            ? `Say aloud clearly, warmly, and naturally in Russian:\n\n${spokenText}`
             : lang === 'en'
-              ? `Read this clearly, crisply, and naturally at a calm conversational pace:\n${spokenText}`
-              : `Quyidagi o'zbekcha matnni juda aniq, ravon, tiniq talaffuz bilan, shoshilmasdan tabiiy ovozda o'qib ber:\n${spokenText}`;
+              ? `Say aloud clearly, warmly, and naturally in English:\n\n${spokenText}`
+              : `Say aloud clearly, warmly, and naturally in pure Uzbek without translating or adding extra words:\n\n${spokenText}`;
         const ttsRes = await ai.models.generateContent({
           model: 'gemini-2.5-flash-preview-tts',
           contents: [{ role: 'user', parts: [{ text: ttsPrompt }] }],
@@ -5446,13 +5713,16 @@ async function startServer() {
             speechConfig: {
               voiceConfig: {
                 prebuiltVoiceConfig: {
-                  voiceName: lang === 'ru' ? 'Charon' : lang === 'en' ? 'Aoede' : 'Kore',
+                  voiceName: lang === 'ru' ? 'Charon' : lang === 'en' ? 'Aoede' : 'Aoede',
                 },
               },
             },
           },
         });
-        const inline = ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        const audioPart = ttsRes.candidates?.[0]?.content?.parts?.find(
+          (p) => Boolean(p.inlineData?.data)
+        );
+        const inline = audioPart?.inlineData;
         if (inline?.data) {
           const mime = inline.mimeType || 'audio/L16;rate=24000';
           if (/L16|pcm/i.test(mime)) {
@@ -5483,109 +5753,6 @@ async function startServer() {
     });
   });
 
-  const normalizeVoiceScheduleToTashkent = (
-    rawScheduled: string,
-    transcript: string
-  ): { scheduledTime: string; scheduledMs: number | null } => {
-    const cleanRaw = String(rawScheduled ?? '').trim();
-    const candidates = [cleanRaw, String(transcript ?? '').trim()].filter(Boolean);
-
-    // 1. Direct ISO without offset or YYYY-MM-DD HH:mm (always treat as Tashkent +05:00)
-    if (cleanRaw) {
-      const isoNoTz = cleanRaw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{1,2})[:.](\d{2})(?::(\d{2}))?$/);
-      if (isoNoTz) {
-        const ms = parseTashkentDateTime(`${isoNoTz[1]} ${isoNoTz[2]}:${isoNoTz[3]}:${isoNoTz[4] || '00'}`);
-        if (ms !== null) {
-          return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
-        }
-      }
-      const msDirect = parseTashkentDateTime(cleanRaw);
-      if (msDirect !== null) {
-        return { scheduledTime: formatTashkentLabel(msDirect), scheduledMs: msDirect };
-      }
-    }
-
-    // 2. Relative/natural Uzbek/Russian/English expressions in transcript
-    const lower = String(transcript ?? '').toLowerCase();
-    const rel = lower.match(/\+?(\d+)\s*(m|min|minut|daqiqa|daq|мин|минут|h|hr|hour|soat|ч|час|часа|часов|d|day|kun|дн|день|дня|дней)\b/i);
-    if (rel) {
-      const amount = Number(rel[1]);
-      const unit = rel[2].toLowerCase();
-      if (Number.isFinite(amount) && amount > 0) {
-        const mult = /^(d|day|kun|дн|день|дня|дней)$/.test(unit)
-          ? 86_400_000
-          : /^(h|hr|hour|soat|ч|час|часа|часов)$/.test(unit)
-            ? 3_600_000
-            : 60_000;
-        const ms = Date.now() + amount * mult;
-        return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
-      }
-    }
-
-    // 3. Explicit HH:mm / HH.mm with optional bugun/ertaga
-    for (const c of candidates) {
-      const tm = c.match(/(?:^|\s|soat\s+|в\s+|at\s+)([01]?\d|2[0-3])[:.]([0-5]\d)(?:\b|$)/i);
-      if (tm) {
-        const { dateStr } = getTashkentClock();
-        const hh = tm[1].padStart(2, '0');
-        const mm = tm[2];
-        let ms = Date.parse(`${dateStr}T${hh}:${mm}:00+05:00`);
-        const wantsTomorrow = /\b(ertaga|завтра|tomorrow)\b/i.test(lower);
-        if (wantsTomorrow) {
-          ms += 24 * 60 * 60 * 1000;
-        } else if (ms <= Date.now()) {
-          ms += 24 * 60 * 60 * 1000;
-        }
-        return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
-      }
-    }
-
-    return { scheduledTime: '', scheduledMs: null };
-  };
-
-  const fallbackVoiceIntent = (transcript: string, lang: BotLang) => {
-    const lower = transcript.toLowerCase();
-    const { scheduledTime, scheduledMs } = normalizeVoiceScheduleToTashkent('', transcript);
-    const isReminder = /(eslat|eslatma|напомн|remind)/i.test(lower);
-    const isReport = /(hisobot|statistika|отчет|отчёт|статистик|report|stats)/i.test(lower);
-    const isStop = /(stop[\s_-]?all|to‘xtat|to'xtat|toxtat|останови|pause all)/i.test(lower);
-    const isResume = /(davom\s*et|qayta\s*yoq|возобнов|resume)/i.test(lower);
-    const isPublishNow = /(hozir\s*(joyla|chiqar|yubor)|darhol\s*joyla|опубликуй\s*сейчас|publish\s*now)/i.test(lower);
-    const isPost = /(post|maqola|nashr|пост|стать)/i.test(lower);
-
-    let intent = 'chat';
-    if (isStop) intent = 'stop_all';
-    else if (isResume) intent = 'resume_all';
-    else if (isReport) intent = 'send_report';
-    else if (isReminder) intent = 'create_reminder';
-    else if (isPost && isPublishNow) intent = 'publish_post';
-    else if (isPost && scheduledTime) intent = 'schedule_post';
-    else if (isPost) intent = 'prepare_post';
-
-    const cleanTopic = transcript
-      .replace(/^(bugun|ertaga|hozir|завтра|сегодня|today|tomorrow)\s*/gi, '')
-      .replace(/(?:soat\s+|в\s+|at\s+)?\d{1,2}[:.]\d{2}\s*(?:ga|da|dan|га|да)?/gi, '')
-      .replace(/\+?(\d+)\s*(m|min|minut|daqiqa|daq|h|soat|d|kun)(?:\s*dan\s*keyin)?/gi, '')
-      .replace(/\s{2,}/g, ' ')
-      .trim() || transcript;
-
-    const summary =
-      lang === 'ru'
-        ? `Команда распознана: ${intent}${scheduledTime ? ` (${scheduledTime})` : ''}`
-        : lang === 'en'
-          ? `Command detected: ${intent}${scheduledTime ? ` (${scheduledTime})` : ''}`
-          : `Buyruq aniqlandi: ${intent}${scheduledTime ? ` (${scheduledTime} Toshkent)` : ''}`;
-
-    return {
-      intent,
-      requiresConfirmation: intent === 'publish_post' || intent === 'stop_all',
-      summary,
-      topic: cleanTopic,
-      scheduledTime,
-      scheduledMs,
-    };
-  };
-
   app.post('/api/studio/voice-intent', async (req: Request, res: Response) => {
     const transcript = String(req.body?.transcript ?? '').trim();
     const lang = normalizeBotLang(req.body?.language ?? botLanguage);
@@ -5593,70 +5760,8 @@ async function startServer() {
       res.status(400).json({ error: 'Ovozli buyruq matnini kiriting.' });
       return;
     }
-
-    const clock = getTashkentClock();
-    const nowLabel = `${clock.dateStr} ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`;
-    const langName = lang === 'ru' ? 'Russian' : lang === 'en' ? 'English' : 'Uzbek (Latin)';
-
-    try {
-      const raw = await callGroqChat(
-        [
-          {
-            role: 'system',
-            content:
-              `You parse admin voice/text commands for a Telegram channel manager bot. Current Tashkent time (UTC+5): ${nowLabel}. ` +
-              `Respond with JSON ONLY: {"intent":"prepare_post|schedule_post|publish_post|create_reminder|send_report|stop_all|resume_all|chat","requiresConfirmation":boolean,"summary":"string","topic":"string","scheduledTime":"YYYY-MM-DD HH:mm or empty"}. ` +
-              `Rules: write "summary" in ${langName}; set "topic" to the clean subject/reminder text (keep original language); convert relative times like "bugun 22:37", "ertaga 09:00", "+5m", "5 daqiqadan keyin" into Tashkent "YYYY-MM-DD HH:mm" (empty if no time given). ` +
-              `Use "schedule_post" if user wants a post prepared/scheduled for a specific time, "prepare_post" if just drafting without a time, "publish_post" if posting immediately, "create_reminder" for reminders, "send_report" for reports/statistics, "stop_all"/"resume_all" for pausing/resuming automation, otherwise "chat".`,
-          },
-          { role: 'user', content: `Buyruq: "${transcript}"` },
-        ],
-        true
-      );
-      const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
-      try {
-        const parsed = JSON.parse(cleaned) as {
-          intent?: string;
-          requiresConfirmation?: boolean;
-          summary?: string;
-          topic?: string;
-          scheduledTime?: string;
-        };
-        const fb = fallbackVoiceIntent(transcript, lang);
-        const rawIntent = String(parsed.intent ?? '').trim().toLowerCase();
-        const allowedIntents = new Set([
-          'prepare_post',
-          'schedule_post',
-          'publish_post',
-          'create_reminder',
-          'send_report',
-          'stop_all',
-          'resume_all',
-          'chat',
-        ]);
-        const intent = allowedIntents.has(rawIntent) ? rawIntent : fb.intent;
-        const { scheduledTime, scheduledMs } = normalizeVoiceScheduleToTashkent(
-          String(parsed.scheduledTime ?? ''),
-          transcript
-        );
-        res.json({
-          intent,
-          requiresConfirmation:
-            typeof parsed.requiresConfirmation === 'boolean'
-              ? parsed.requiresConfirmation
-              : intent === 'publish_post' || intent === 'stop_all',
-          summary: String(parsed.summary ?? '').trim() || fb.summary,
-          topic: String(parsed.topic ?? '').trim() || fb.topic,
-          scheduledTime: scheduledTime || fb.scheduledTime,
-          scheduledMs: scheduledMs ?? fb.scheduledMs,
-        });
-      } catch {
-        res.json(fallbackVoiceIntent(transcript, lang));
-      }
-    } catch {
-      // Fall back to deterministic parser so commands still work even if Groq is temporarily down
-      res.json(fallbackVoiceIntent(transcript, lang));
-    }
+    const parsed = await parseAdminCommandIntent(transcript, lang);
+    res.json(parsed);
   });
 
   app.post('/api/studio/voice-execute', async (req: AuthenticatedRequest, res: Response) => {
@@ -5891,6 +5996,299 @@ function parseTashkentReminderInput(arg: string): { remindAtMs: number; label: s
   }
 
   return null;
+}
+
+async function transcodeToTelegramMp4(
+  inputBuf: Buffer,
+  inputExt: 'mp4' | 'webm',
+  fallbackDuration?: number
+): Promise<{
+  videoBuf: Buffer;
+  thumbBuf: Buffer | null;
+  mimeType: string;
+  fileName: string;
+  width: number;
+  height: number;
+  duration: number;
+  transcoded: boolean;
+}> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-vid-'));
+  const inPath = path.join(tmpDir, `in.${inputExt}`);
+  const outPath = path.join(tmpDir, 'out.mp4');
+  const thumbPath = path.join(tmpDir, 'thumb.jpg');
+
+  try {
+    fs.writeFileSync(inPath, inputBuf);
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-i',
+        inPath,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '25',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-ar',
+        '44100',
+        '-movflags',
+        '+faststart',
+        outPath,
+      ],
+      { timeout: 60_000 }
+    );
+
+    const videoBuf = fs.readFileSync(outPath);
+    let thumbBuf: Buffer | null = null;
+    try {
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-ss', '0.5', '-i', outPath, '-vframes', '1', '-vf', 'scale=320:-2', '-q:v', '4', thumbPath],
+        { timeout: 15_000 }
+      );
+      if (fs.existsSync(thumbPath)) thumbBuf = fs.readFileSync(thumbPath);
+    } catch {
+      thumbBuf = null;
+    }
+
+    let width = 720;
+    let height = 1280;
+    let duration = fallbackDuration ?? 0;
+    try {
+      const { stdout } = await execFileAsync(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-select_streams',
+          'v:0',
+          '-show_entries',
+          'stream=width,height:format=duration',
+          '-of',
+          'json',
+          outPath,
+        ],
+        { timeout: 10_000 }
+      );
+      const info = JSON.parse(stdout) as {
+        streams?: Array<{ width?: number; height?: number }>;
+        format?: { duration?: string };
+      };
+      if (info.streams?.[0]?.width) width = Number(info.streams[0].width);
+      if (info.streams?.[0]?.height) height = Number(info.streams[0].height);
+      if (info.format?.duration && Number.isFinite(Number(info.format.duration))) {
+        duration = Math.max(1, Math.round(Number(info.format.duration)));
+      }
+    } catch {
+      // keep fallbacks
+    }
+
+    return {
+      videoBuf,
+      thumbBuf,
+      mimeType: 'video/mp4',
+      fileName: 'nexus_video.mp4',
+      width,
+      height,
+      duration,
+      transcoded: true,
+    };
+  } catch (err) {
+    console.warn('[VIDEO] ffmpeg transcode skipped/failed:', err instanceof Error ? err.message : err);
+    return {
+      videoBuf: inputBuf,
+      thumbBuf: null,
+      mimeType: inputExt === 'mp4' ? 'video/mp4' : 'video/webm',
+      fileName: inputExt === 'mp4' ? 'nexus_video.mp4' : 'nexus_video.webm',
+      width: 720,
+      height: 1280,
+      duration: fallbackDuration ?? 0,
+      transcoded: false,
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function normalizeVoiceScheduleToTashkent(
+  rawScheduled: string,
+  transcript: string
+): { scheduledTime: string; scheduledMs: number | null } {
+  const cleanRaw = String(rawScheduled ?? '').trim();
+  const candidates = [cleanRaw, String(transcript ?? '').trim()].filter(Boolean);
+
+  if (cleanRaw) {
+    const isoNoTz = cleanRaw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{1,2})[:.](\d{2})(?::(\d{2}))?$/);
+    if (isoNoTz) {
+      const ms = parseTashkentDateTime(`${isoNoTz[1]} ${isoNoTz[2]}:${isoNoTz[3]}:${isoNoTz[4] || '00'}`);
+      if (ms !== null) {
+        return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
+      }
+    }
+    const msDirect = parseTashkentDateTime(cleanRaw);
+    if (msDirect !== null) {
+      return { scheduledTime: formatTashkentLabel(msDirect), scheduledMs: msDirect };
+    }
+  }
+
+  const lower = String(transcript ?? '').toLowerCase();
+  const rel = lower.match(/\+?(\d+)\s*(m|min|minut|daqiqa|daq|мин|минут|h|hr|hour|soat|ч|час|часа|часов|d|day|kun|дн|день|дня|дней)\b/i);
+  if (rel) {
+    const amount = Number(rel[1]);
+    const unit = rel[2].toLowerCase();
+    if (Number.isFinite(amount) && amount > 0) {
+      const mult = /^(d|day|kun|дн|день|дня|дней)$/.test(unit)
+        ? 86_400_000
+        : /^(h|hr|hour|soat|ч|час|часа|часов)$/.test(unit)
+          ? 3_600_000
+          : 60_000;
+      const ms = Date.now() + amount * mult;
+      return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
+    }
+  }
+
+  for (const c of candidates) {
+    const tm = c.match(/(?:^|\s|soat\s+|в\s+|at\s+)([01]?\d|2[0-3])[:.]([0-5]\d)(?:\b|$)/i);
+    if (tm) {
+      const { dateStr } = getTashkentClock();
+      const hh = tm[1].padStart(2, '0');
+      const mm = tm[2];
+      let ms = Date.parse(`${dateStr}T${hh}:${mm}:00+05:00`);
+      const wantsTomorrow = /\b(ertaga|завтра|tomorrow)\b/i.test(lower);
+      if (wantsTomorrow || ms <= Date.now()) {
+        ms += 24 * 60 * 60 * 1000;
+      }
+      return { scheduledTime: formatTashkentLabel(ms), scheduledMs: ms };
+    }
+  }
+
+  return { scheduledTime: '', scheduledMs: null };
+}
+
+function fallbackVoiceIntent(transcript: string, lang: BotLang) {
+  const lower = transcript.toLowerCase();
+  const { scheduledTime, scheduledMs } = normalizeVoiceScheduleToTashkent('', transcript);
+  const isReminder = /(eslat|eslatma|напомн|remind)/i.test(lower);
+  const isReport = /(hisobot|statistika|отчет|отчёт|статистик|report|stats)/i.test(lower);
+  const isStop = /(stop[\s_-]?all|to‘xtat|to'xtat|toxtat|останови|pause all)/i.test(lower);
+  const isResume = /(davom\s*et|qayta\s*yoq|возобнов|resume)/i.test(lower);
+  const isChannels = /(qaysi\s*kanal|ulangan\s*kanal|kanallar\s*ro|список\s*канал|list\s*channel)/i.test(lower);
+  const isPublishNow = /(hozir\s*(joyla|chiqar|yubor)|darhol\s*joyla|опубликуй\s*сейчас|publish\s*now)/i.test(lower);
+  const isPost = /(post|maqola|nashr|пост|стать)/i.test(lower);
+
+  let intent = 'chat';
+  if (isStop) intent = 'stop_all';
+  else if (isResume) intent = 'resume_all';
+  else if (isReport) intent = 'send_report';
+  else if (isChannels) intent = 'list_channels';
+  else if (isReminder) intent = 'create_reminder';
+  else if (isPost && isPublishNow) intent = 'publish_post';
+  else if (isPost && scheduledTime) intent = 'schedule_post';
+  else if (isPost) intent = 'prepare_post';
+
+  const cleanTopic =
+    transcript
+      .replace(/^(bugun|ertaga|hozir|завтра|сегодня|today|tomorrow)\s*/gi, '')
+      .replace(/(?:soat\s+|в\s+|at\s+)?\d{1,2}[:.]\d{2}\s*(?:ga|da|dan|га|да)?/gi, '')
+      .replace(/\+?(\d+)\s*(m|min|minut|daqiqa|daq|h|soat|d|kun)(?:\s*dan\s*keyin)?/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim() || transcript;
+
+  const summary =
+    lang === 'ru'
+      ? `Команда распознана: ${intent}${scheduledTime ? ` (${scheduledTime})` : ''}`
+      : lang === 'en'
+        ? `Command detected: ${intent}${scheduledTime ? ` (${scheduledTime})` : ''}`
+        : `Buyruq aniqlandi: ${intent}${scheduledTime ? ` (${scheduledTime} Toshkent)` : ''}`;
+
+  return {
+    intent,
+    requiresConfirmation: intent === 'publish_post' || intent === 'stop_all',
+    summary,
+    topic: cleanTopic,
+    scheduledTime,
+    scheduledMs,
+  };
+}
+
+async function parseAdminCommandIntent(
+  transcript: string,
+  lang: BotLang
+): Promise<{
+  intent: string;
+  requiresConfirmation: boolean;
+  summary: string;
+  topic: string;
+  scheduledTime: string;
+  scheduledMs: number | null;
+}> {
+  const clock = getTashkentClock();
+  const nowLabel = `${clock.dateStr} ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`;
+  const langName = lang === 'ru' ? 'Russian' : lang === 'en' ? 'English' : 'Uzbek (Latin)';
+
+  try {
+    const raw = await callGroqChat(
+      [
+        {
+          role: 'system',
+          content:
+            `You parse admin voice/text commands for a Telegram channel manager bot. Current Tashkent time (UTC+5): ${nowLabel}. ` +
+            `Respond with JSON ONLY: {"intent":"prepare_post|schedule_post|publish_post|create_reminder|send_report|stop_all|resume_all|list_channels|chat","requiresConfirmation":boolean,"summary":"string","topic":"string","scheduledTime":"YYYY-MM-DD HH:mm or empty"}. ` +
+            `Rules: write "summary" in ${langName}; set "topic" to the clean subject/reminder text (keep original language, remove command fluff like "post tayyorla" or "eslatma qo'y"); convert relative times like "bugun 22:37", "ertaga 09:00", "+5m", "5 daqiqadan keyin" into Tashkent "YYYY-MM-DD HH:mm" (empty if no time given). ` +
+            `Use "schedule_post" if user wants a post prepared/scheduled for a specific time, "prepare_post" if just drafting without a time, "publish_post" if posting immediately, "create_reminder" for reminders, "send_report" for reports/statistics, "list_channels" for listing connected channels, "stop_all"/"resume_all" for pausing/resuming automation, otherwise "chat".`,
+        },
+        { role: 'user', content: `Buyruq: "${transcript}"` },
+      ],
+      true
+    );
+    const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(cleaned) as {
+      intent?: string;
+      requiresConfirmation?: boolean;
+      summary?: string;
+      topic?: string;
+      scheduledTime?: string;
+    };
+    const fb = fallbackVoiceIntent(transcript, lang);
+    const rawIntent = String(parsed.intent ?? '').trim().toLowerCase();
+    const allowedIntents = new Set([
+      'prepare_post',
+      'schedule_post',
+      'publish_post',
+      'create_reminder',
+      'send_report',
+      'stop_all',
+      'resume_all',
+      'list_channels',
+      'chat',
+    ]);
+    const intent = allowedIntents.has(rawIntent) ? rawIntent : fb.intent;
+    const { scheduledTime, scheduledMs } = normalizeVoiceScheduleToTashkent(
+      String(parsed.scheduledTime ?? ''),
+      transcript
+    );
+    return {
+      intent,
+      requiresConfirmation:
+        typeof parsed.requiresConfirmation === 'boolean'
+          ? parsed.requiresConfirmation
+          : intent === 'publish_post' || intent === 'stop_all',
+      summary: String(parsed.summary ?? '').trim() || fb.summary,
+      topic: String(parsed.topic ?? '').trim() || fb.topic,
+      scheduledTime: scheduledTime || fb.scheduledTime,
+      scheduledMs: scheduledMs ?? fb.scheduledMs,
+    };
+  } catch {
+    return fallbackVoiceIntent(transcript, lang);
+  }
 }
 
 function syncJobsFromDisk(): void {
