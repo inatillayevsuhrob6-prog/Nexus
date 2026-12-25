@@ -117,7 +117,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   // Music & transition settings
   const [phonkStyle, setPhonkStyle] = useState<PhonkStyle>('chill');
   const [transitionType, setTransitionType] = useState<TransitionType>('auto');
-  const [durationSec, setDurationSec] = useState<8 | 12 | 15>(12);
+  const [durationSec, setDurationSec] = useState<number>(15);
   const [hookTitle, setHookTitle] = useState<string>('TAYYOR BO‘LDI!');
   const [ctaLine, setCtaLine] = useState<string>('Buyurtma berish uchun yozing!');
 
@@ -245,9 +245,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       const tpl = await analyzeReferenceVideo(file);
       setRefTemplate(tpl);
       setPhonkStyle(tpl.suggestedStyle);
-      if (tpl.durationSec <= 9) setDurationSec(8);
-      else if (tpl.durationSec <= 13) setDurationSec(12);
-      else setDurationSec(15);
+      setDurationSec(Math.max(15, Math.min(60, Math.round(tpl.durationSec || 15))));
       setUseRefAudio(Boolean(tpl.audioBuffer));
       setStatusOk(
         `Namuna video tahlil qilindi! ${tpl.cutTimesSec.length} ta kadr o‘tishi va rang palitrasi olindi` +
@@ -620,13 +618,17 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           </label>
 
           <label className="space-y-1">
-            <span className="text-[10px] font-medium text-slate-500 uppercase tracking-wide">
-              Davomiyligi
+            <span className="flex items-center justify-between text-[10px] font-medium text-slate-500 uppercase tracking-wide">
+              <span>Davomiyligi (15–60s)</span>
+              <span className="font-mono text-slate-700 dark:text-slate-300 normal-case">
+                {durationSec} soniya
+              </span>
             </span>
             <select
-              value={durationSec}
+              value={[15, 20, 25, 30, 45, 60].includes(durationSec) ? durationSec : 'custom'}
               onChange={(e) => {
-                const next = Number(e.target.value) as 8 | 12 | 15;
+                if (e.target.value === 'custom') return;
+                const next = Math.max(15, Math.min(60, Number(e.target.value)));
                 setDurationSec(next);
                 if (audioBuffer) {
                   setAudioStartSec((cur) => Math.min(cur, Math.max(0, Math.floor(audioBuffer.duration - next))));
@@ -634,10 +636,32 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
               }}
               className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
             >
-              <option value={8}>8 soniya (Tez Reels)</option>
-              <option value={12}>12 soniya (Optimal)</option>
-              <option value={15}>15 soniya (To‘liq edit)</option>
+              <option value={15}>15 soniya (Tez Reels)</option>
+              <option value={20}>20 soniya</option>
+              <option value={25}>25 soniya</option>
+              <option value={30}>30 soniya (Optimal)</option>
+              <option value={45}>45 soniya (To‘liq edit)</option>
+              <option value={60}>60 soniya (1 daqiqa)</option>
+              {![15, 20, 25, 30, 45, 60].includes(durationSec) && (
+                <option value="custom">{durationSec} soniya (Tanlangan)</option>
+              )}
             </select>
+            <input
+              type="range"
+              min={15}
+              max={60}
+              step={1}
+              value={durationSec}
+              onChange={(e) => {
+                const next = Math.max(15, Math.min(60, Number(e.target.value)));
+                setDurationSec(next);
+                if (audioBuffer) {
+                  setAudioStartSec((cur) => Math.min(cur, Math.max(0, Math.floor(audioBuffer.duration - next))));
+                }
+              }}
+              aria-label="Video davomiyligi (15–60 soniya)"
+              className="w-full accent-purple-600"
+            />
           </label>
         </div>
 

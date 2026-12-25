@@ -26,7 +26,7 @@ export interface PhonkVideoOptions {
   brandLabel?: string;
   style: PhonkStyle;
   transition?: TransitionType;
-  durationSec: 8 | 12 | 15;
+  durationSec: number;
   customAudio?: CustomAudioOption | null;
   referenceTemplate?: ReferenceVideoTemplate | null;
   onProgress?: (pct: number, stage: string) => void;
@@ -240,9 +240,9 @@ export async function analyzeReferenceVideo(file: File): Promise<ReferenceVideoT
       video.src = objectUrl;
     });
 
-    const totalDur = Math.max(2, Math.min(180, Number.isFinite(video.duration) ? video.duration : 10));
-    const analyzeSpan = Math.min(totalDur, 15);
-    const sampleCount = Math.min(18, Math.max(6, Math.round(analyzeSpan * 1.2)));
+    const totalDur = Math.max(2, Math.min(180, Number.isFinite(video.duration) ? video.duration : 15));
+    const analyzeSpan = Math.min(totalDur, 60);
+    const sampleCount = Math.min(24, Math.max(8, Math.round(analyzeSpan * 0.6)));
     const step = analyzeSpan / sampleCount;
 
     const c = document.createElement('canvas');
@@ -830,11 +830,21 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
     ...dest.stream.getAudioTracks(),
   ]);
 
+  const safeDurationSec = Math.max(5, Math.min(60, Math.round(durationSec)));
+  const videoBitsPerSecond =
+    safeDurationSec <= 15
+      ? 3_800_000
+      : safeDurationSec <= 30
+        ? 2_400_000
+        : safeDurationSec <= 45
+          ? 1_800_000
+          : 1_400_000;
+
   const chunks: BlobPart[] = [];
   const recorder = new MediaRecorder(combinedStream, {
     mimeType,
-    videoBitsPerSecond: 3_800_000,
-    audioBitsPerSecond: 128_000,
+    videoBitsPerSecond,
+    audioBitsPerSecond: safeDurationSec > 30 ? 96_000 : 128_000,
   });
   recorder.ondataavailable = (ev) => {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
