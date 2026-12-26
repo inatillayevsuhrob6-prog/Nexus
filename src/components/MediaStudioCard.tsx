@@ -25,6 +25,8 @@ import {
   type ReferenceVideoTemplate,
   type TransitionType,
 } from '../lib/phonkVideoGenerator';
+import { getVideoTemplate, type VideoTemplate, type VideoTemplateId } from '../lib/videoTemplates';
+import { VideoTemplatesPanel } from './VideoTemplatesPanel';
 
 interface MediaStudioCardProps {
   lang: 'uz' | 'ru' | 'en';
@@ -114,9 +116,13 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusOk, setStatusOk] = useState<string | null>(null);
 
+  // Studio mode & CapCut-style template selection
+  const [studioTab, setStudioTab] = useState<'templates' | 'manual'>('templates');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<VideoTemplateId | null>('velocity_beat');
+
   // Music & transition settings
-  const [phonkStyle, setPhonkStyle] = useState<PhonkStyle>('chill');
-  const [transitionType, setTransitionType] = useState<TransitionType>('auto');
+  const [phonkStyle, setPhonkStyle] = useState<PhonkStyle>('drift');
+  const [transitionType, setTransitionType] = useState<TransitionType>('whip');
   const [durationSec, setDurationSec] = useState<number>(15);
   const [hookTitle, setHookTitle] = useState<string>('TAYYOR BO‘LDI!');
   const [ctaLine, setCtaLine] = useState<string>('Buyurtma berish uchun yozing!');
@@ -323,7 +329,21 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     }
   };
 
-  const handleGenerateVideo = async () => {
+  const handleSelectTemplate = (tpl: VideoTemplate) => {
+    setSelectedTemplateId(tpl.id);
+    setPhonkStyle(tpl.musicStyle);
+    setTransitionType(tpl.transition);
+    setDurationSec(Math.max(15, Math.min(60, tpl.durationSec)));
+    if (audioBuffer) {
+      setAudioStartSec((cur) => Math.min(cur, Math.max(0, Math.floor(audioBuffer.duration - tpl.durationSec))));
+    }
+    if (!analysisSummary) {
+      setHookTitle(tpl.defaultHook);
+      setCtaLine(tpl.defaultCta);
+    }
+  };
+
+  const handleGenerateVideo = async (overrideTpl?: VideoTemplate) => {
     if (!guardOwner()) return;
     if (photos.length === 0) {
       setStatusError('Video yaratish uchun avval kamida 1 ta rasm yuklang.');
@@ -342,6 +362,15 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     setRenderPct(2);
     setRenderStage('Tayyorlanmoqda...');
 
+    const activeStyle = overrideTpl?.musicStyle ?? phonkStyle;
+    const activeTransition = overrideTpl?.transition ?? transitionType;
+    const activeDuration = overrideTpl ? Math.max(15, Math.min(60, overrideTpl.durationSec)) : durationSec;
+    const activeTemplateId = overrideTpl?.id ?? selectedTemplateId;
+    const activeHook =
+      overrideTpl && !analysisSummary ? overrideTpl.defaultHook : hookTitle;
+    const activeCta =
+      overrideTpl && !analysisSummary ? overrideTpl.defaultCta : ctaLine;
+
     const activeCustomAudio = audioBuffer
       ? { buffer: audioBuffer, startSec: audioStartSec }
       : useRefAudio && refTemplate?.audioBuffer
@@ -351,12 +380,13 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     try {
       const result = await generatePhonkEditVideo({
         images: photos,
-        hookTitle,
-        ctaLine,
+        hookTitle: activeHook,
+        ctaLine: activeCta,
         brandLabel: selectedChannelTitle || undefined,
-        style: phonkStyle,
-        transition: transitionType,
-        durationSec,
+        style: activeStyle,
+        transition: activeTransition,
+        durationSec: activeDuration,
+        templateId: activeTemplateId,
         customAudio: activeCustomAudio,
         referenceTemplate: refTemplate,
         signal: controller.signal,
@@ -366,9 +396,12 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         },
       });
       setVideoResult(result);
-      onAudit(`Video Edit (${phonkStyle}, ${transitionType}, ${durationSec}s)`);
+      const tplLabel = activeTemplateId ? getVideoTemplate(activeTemplateId)?.name : null;
+      onAudit(
+        `Video Edit (${tplLabel ? `${tplLabel}, ` : ''}${activeStyle}, ${activeTransition}, ${activeDuration}s)`
+      );
       setStatusOk(
-        `Video tayyor! (${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB, ${result.extension.toUpperCase()} — 100% bepul).`
+        `Video tayyor!${tplLabel ? ` (${tplLabel})` : ''} (${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB, ${result.extension.toUpperCase()} — 100% bepul).`
       );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Video yaratishda xatolik.');
@@ -555,9 +588,30 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
             <Film className="w-3.5 h-3.5 text-purple-500" />
             <span>9:16 Video Montaj (Reels / Telegram)</span>
           </div>
-          <span className="text-[11px] text-slate-500">
-            Silliq o‘tishlar · Ritmga mos animatsiya
-          </span>
+          <div className="inline-flex items-center p-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setStudioTab('templates')}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors ${
+                studioTab === 'templates'
+                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Shablonlar (CapCut uslubi)
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioTab('manual')}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors ${
+                studioTab === 'manual'
+                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Qo‘lda sozlash
+            </button>
+          </div>
         </div>
 
         {/* Titles */}
@@ -578,7 +632,23 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           />
         </div>
 
+        {studioTab === 'templates' && (
+          <VideoTemplatesPanel
+            selectedTemplateId={selectedTemplateId}
+            previewPhoto={photos[0] ?? null}
+            hasPhotos={photos.length > 0}
+            rendering={rendering}
+            onSelectTemplate={handleSelectTemplate}
+            onClearTemplate={() => setSelectedTemplateId(null)}
+            onQuickGenerate={(tpl) => {
+              handleSelectTemplate(tpl);
+              void handleGenerateVideo(tpl);
+            }}
+          />
+        )}
+
         {/* Music Style + Transition + Duration */}
+        {studioTab === 'manual' && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <label className="space-y-1">
             <span className="text-[10px] font-medium text-slate-500 uppercase tracking-wide">
@@ -665,6 +735,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
             />
           </label>
         </div>
+        )}
 
         {/* Custom Audio Upload + Trim Slider & Reference Video Template */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">

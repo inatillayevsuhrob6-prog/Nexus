@@ -1,3 +1,5 @@
+import { getVideoTemplate, type TemplateFrameMode, type VideoTemplateId } from './videoTemplates';
+
 export type PhonkStyle = 'chill' | 'cinematic' | 'dj' | 'drift' | 'slowed' | 'hard';
 export type TransitionType = 'auto' | 'crosszoom' | 'whip' | 'iris' | 'dissolve';
 
@@ -27,6 +29,7 @@ export interface PhonkVideoOptions {
   style: PhonkStyle;
   transition?: TransitionType;
   durationSec: number;
+  templateId?: VideoTemplateId | null;
   customAudio?: CustomAudioOption | null;
   referenceTemplate?: ReferenceVideoTemplate | null;
   onProgress?: (pct: number, stage: string) => void;
@@ -764,6 +767,252 @@ function buildCutSchedule(
   return cuts;
 }
 
+function drawPolaroidFrame(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  w: number,
+  h: number,
+  angle: number,
+  scale: number,
+  alpha: number,
+  caption: string
+) {
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  // Blurred darkened background copy
+  ctx.save();
+  ctx.filter = 'blur(20px) brightness(0.42)';
+  drawCoverImage(ctx, img, w, h, 1.2, 0, 0, 0, 1);
+  ctx.restore();
+
+  // Floating white Polaroid card
+  const cardW = w * 0.78;
+  const cardH = cardW * 1.18;
+  const pad = 24;
+  ctx.translate(w / 2, h * 0.44);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 18;
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 8);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+
+  const imgX = -cardW / 2 + pad;
+  const imgY = -cardH / 2 + pad;
+  const imgW = cardW - pad * 2;
+  const imgH = cardH - pad - 96;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(imgX, imgY, imgW, imgH);
+  ctx.clip();
+  const r = img.width / Math.max(1, img.height);
+  const tr = imgW / imgH;
+  const dw = r > tr ? imgH * r : imgW;
+  const dh = r > tr ? imgH : imgW / r;
+  ctx.drawImage(img, imgX + (imgW - dw) / 2, imgY + (imgH - dh) / 2, dw, dh);
+  ctx.restore();
+
+  if (caption) {
+    ctx.fillStyle = '#1e293b';
+    ctx.font = '600 24px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(caption.slice(0, 28), 0, cardH / 2 - 48);
+  }
+  ctx.restore();
+}
+
+function drawSplitCollageFrame(
+  ctx: CanvasRenderingContext2D,
+  imgs: HTMLImageElement[],
+  sceneIdx: number,
+  w: number,
+  h: number,
+  progress: number,
+  accent: string
+) {
+  const count = Math.min(3, Math.max(2, imgs.length));
+  const panelH = h / count;
+  const gap = 8;
+  for (let i = 0; i < count; i++) {
+    const img = imgs[(sceneIdx + i) % imgs.length];
+    const py = i * panelH;
+    const dir = i % 2 === 0 ? 1 : -1;
+    const panX = (progress - 0.5) * 44 * dir;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, py + (i === 0 ? 0 : gap / 2), w, panelH - (i === count - 1 ? gap / 2 : gap));
+    ctx.clip();
+    const imgR = img.width / Math.max(1, img.height);
+    const boxR = w / panelH;
+    const dw = imgR > boxR ? panelH * imgR * 1.15 : w * 1.15;
+    const dh = imgR > boxR ? panelH * 1.15 : (w / imgR) * 1.15;
+    ctx.drawImage(img, (w - dw) / 2 + panX, py + (panelH - dh) / 2, dw, dh);
+    ctx.restore();
+    if (i > 0) {
+      ctx.fillStyle = accent;
+      ctx.fillRect(0, py - gap / 2, w, gap);
+    }
+  }
+}
+
+function drawTemplateChrome(
+  ctx: CanvasRenderingContext2D,
+  mode: TemplateFrameMode | null,
+  w: number,
+  h: number,
+  elapsed: number,
+  accent: string,
+  accent2: string,
+  punch: number
+) {
+  if (!mode) return;
+
+  if (mode === 'film35') {
+    const barW = 46;
+    ctx.save();
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(0, 0, barW, h);
+    ctx.fillRect(w - barW, 0, barW, h);
+    ctx.fillStyle = '#27272a';
+    const holeOffset = (elapsed * 30) % 64;
+    for (let y = -64 + holeOffset; y < h + 64; y += 64) {
+      ctx.beginPath();
+      ctx.roundRect(11, y, 24, 34, 5);
+      ctx.roundRect(w - barW + 11, y, 24, 34, 5);
+      ctx.fill();
+    }
+    // REC timestamp overlay
+    const recBlink = Math.sin(elapsed * 5) > -0.2;
+    ctx.fillStyle = recBlink ? '#ef4444' : 'rgba(239,68,68,0.25)';
+    ctx.beginPath();
+    ctx.arc(barW + 26, 46, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fef3c7';
+    ctx.font = '700 20px monospace';
+    ctx.textAlign = 'left';
+    const secStr = String(Math.floor(elapsed)).padStart(2, '0');
+    ctx.fillText(`REC  00:${secStr}`, barW + 44, 53);
+    // Subtle vintage grain flicker line
+    if (Math.random() > 0.72) {
+      const lx = barW + Math.random() * (w - barW * 2);
+      ctx.strokeStyle = 'rgba(255,244,214,0.16)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(lx, 0);
+      ctx.lineTo(lx, h);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'luxury') {
+    ctx.save();
+    ctx.strokeStyle = `${accent}cc`;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(26, 26, w - 52, h - 52);
+    ctx.strokeStyle = `${accent2}55`;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(36, 36, w - 72, h - 72);
+    // Corner diamond accents
+    const corners = [
+      [26, 26],
+      [w - 26, 26],
+      [26, h - 26],
+      [w - 26, h - 26],
+    ];
+    ctx.fillStyle = accent;
+    for (const [cx, cy] of corners) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 8);
+      ctx.lineTo(cx + 8, cy);
+      ctx.lineTo(cx, cy + 8);
+      ctx.lineTo(cx - 8, cy);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'neon') {
+    const pad = 34;
+    const len = 58 + punch * 18;
+    ctx.save();
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'square';
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 18;
+    ctx.strokeStyle = accent;
+    // Top-left & bottom-right cyan brackets
+    ctx.beginPath();
+    ctx.moveTo(pad, pad + len);
+    ctx.lineTo(pad, pad);
+    ctx.lineTo(pad + len, pad);
+    ctx.moveTo(w - pad - len, h - pad);
+    ctx.lineTo(w - pad, h - pad);
+    ctx.lineTo(w - pad, h - pad - len);
+    ctx.stroke();
+    // Top-right & bottom-left magenta brackets
+    ctx.shadowColor = accent2;
+    ctx.strokeStyle = accent2;
+    ctx.beginPath();
+    ctx.moveTo(w - pad - len, pad);
+    ctx.lineTo(w - pad, pad);
+    ctx.lineTo(w - pad, pad + len);
+    ctx.moveTo(pad, h - pad - len);
+    ctx.lineTo(pad, h - pad);
+    ctx.lineTo(pad + len, h - pad);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'minimal') {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(28, 28, w - 56, h - 56, 22);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'bakery') {
+    ctx.save();
+    const glow = ctx.createRadialGradient(w / 2, h * 0.25, 20, w / 2, h * 0.25, w * 0.9);
+    glow.addColorStop(0, 'rgba(251,191,36,0.16)');
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(254,215,170,0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(24, 24, w - 48, h - 48, 28);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'dream') {
+    ctx.save();
+    const aura = ctx.createRadialGradient(w * 0.5, h * 0.42, 40, w * 0.5, h * 0.42, h * 0.62);
+    aura.addColorStop(0, 'rgba(168,85,247,0.14)');
+    aura.addColorStop(0.6, 'rgba(56,189,248,0.08)');
+    aura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = aura;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+}
+
 export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promise<PhonkVideoResult> {
   const {
     images,
@@ -773,6 +1022,7 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
     style,
     transition = 'auto',
     durationSec,
+    templateId,
     customAudio,
     referenceTemplate,
     onProgress,
@@ -798,14 +1048,16 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
   fxCanvas.height = H;
   const fxCtx = fxCanvas.getContext('2d');
 
+  const activeTemplate = getVideoTemplate(templateId);
+  const frameMode = activeTemplate?.frameMode ?? null;
   const baseCfg = PHONK_CONFIGS[style];
-  const cfg: MusicStyleConfig = referenceTemplate
-    ? {
-        ...baseCfg,
-        accent: referenceTemplate.accentColor || baseCfg.accent,
-        accent2: referenceTemplate.accentColor2 || baseCfg.accent2,
-      }
-    : baseCfg;
+  const cfg: MusicStyleConfig = {
+    ...baseCfg,
+    accent: referenceTemplate?.accentColor || activeTemplate?.accent || baseCfg.accent,
+    accent2: referenceTemplate?.accentColor2 || activeTemplate?.accent2 || baseCfg.accent2,
+    rgbSplitStrength: frameMode === 'neon' ? Math.max(baseCfg.rgbSplitStrength, 10) : baseCfg.rgbSplitStrength,
+    shakeStrength: frameMode === 'velocity' || frameMode === 'flash' ? Math.max(baseCfg.shakeStrength, 12) : baseCfg.shakeStrength,
+  };
 
   const cutTimes = buildCutSchedule(durationSec, cfg, loadedImages.length, customAudio, referenceTemplate);
   const beatTimes = customAudio
@@ -978,8 +1230,9 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
         ctx.fillRect(0, 0, W, H);
 
         const brightnessBase = referenceTemplate?.brightness ?? (cfg.mood === 'calm' ? 1.02 : 0.94);
-        const activeFilter =
-          cfg.mood === 'calm'
+        const activeFilter = activeTemplate?.colorFilter
+          ? `${activeTemplate.colorFilter} brightness(${(brightnessBase + punch * 0.05 + dropImpact * 0.14).toFixed(2)})`
+          : cfg.mood === 'calm'
             ? `contrast(1.06) saturate(1.1) brightness(${(brightnessBase + punch * 0.03).toFixed(2)})`
             : `contrast(${(1.14 + punch * 0.16).toFixed(2)}) saturate(${(1.16 + punch * 0.18).toFixed(2)}) brightness(${(brightnessBase + dropImpact * 0.28 + punch * 0.08).toFixed(2)})`;
 
@@ -989,7 +1242,22 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
 
         ctx.save();
         ctx.filter = activeFilter;
-        if (rawTrans < 1 && sceneIdx > 0) {
+        if (frameMode === 'polaroid') {
+          const tilt = (sceneIdx % 2 === 0 ? -0.045 : 0.045) + Math.sin(elapsed * 0.7) * 0.01;
+          const pScale = 0.94 + easeOutCubic(rawTrans) * 0.06 + punch * 0.015;
+          drawPolaroidFrame(
+            ctx,
+            currImg,
+            W,
+            H,
+            tilt,
+            pScale,
+            rawTrans < 1 && sceneIdx > 0 ? Math.max(0.2, transEased) : 1,
+            brandText || activeTemplate?.name || ''
+          );
+        } else if (frameMode === 'split' && loadedImages.length >= 2) {
+          drawSplitCollageFrame(ctx, loadedImages, sceneIdx, W, H, smoothMove, cfg.accent);
+        } else if (rawTrans < 1 && sceneIdx > 0) {
           if (chosenTrans === 'crosszoom') {
             drawCoverImage(ctx, prevImg, W, H, camPrev.zoomB + transEased * 0.32, 0, 0, 0, 1 - transEased);
             drawCoverImage(ctx, currImg, W, H, currZoom + (1 - transEased) * 0.22, currX, currY, currRot, transEased);
@@ -1025,6 +1293,18 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
           drawCoverImage(ctx, currImg, W, H, currZoom, currX, currY, currRot, 1);
         }
         ctx.restore();
+
+        // Crisp CapCut shutter white flash on every cut for 'flash' template
+        if (frameMode === 'flash' && sceneIdx > 0 && rawTrans < 0.65) {
+          const flashAlpha = Math.max(0, (1 - rawTrans / 0.65) * 0.82);
+          ctx.save();
+          ctx.fillStyle = `rgba(255,255,255,${flashAlpha.toFixed(2)})`;
+          ctx.fillRect(0, 0, W, H);
+          ctx.restore();
+        }
+
+        // Template frame borders & signature visual chrome (35mm, Luxury Gold, Neon, Minimal, Bakery, Dream)
+        drawTemplateChrome(ctx, frameMode, W, H, elapsed, cfg.accent, cfg.accent2, punch);
 
         // Subtle RGB Chromatic Aberration only on energetic styles
         if (fxCtx && cfg.rgbSplitStrength > 0 && (punch > 0.42 || dropImpact > 0.18)) {
