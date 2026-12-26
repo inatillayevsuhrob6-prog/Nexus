@@ -14,6 +14,7 @@ import JSZip from 'jszip';
 const execFileAsync = promisify(execFile);
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { createChannelStatsChartPng, type ChartPoint } from './serverCharts.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -5596,11 +5597,72 @@ async function startServer() {
     return Buffer.concat([header, pcmBuf]).toString('base64');
   };
 
+  const synthesizeEdgeNeuralTts = async (
+    text: string,
+    lang: BotLang,
+    voiceStyle: 'female' | 'male'
+  ): Promise<{ audioBase64: string; audioMime: string; voiceName: string } | null> => {
+    const cleanText = text
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/&/g, lang === 'ru' ? ' и ' : lang === 'en' ? ' and ' : ' va ')
+      .replace(/[<>"]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 900);
+    if (!cleanText) return null;
+
+    const voiceName =
+      lang === 'ru'
+        ? voiceStyle === 'male'
+          ? 'ru-RU-DmitryNeural'
+          : 'ru-RU-SvetlanaNeural'
+        : lang === 'en'
+          ? voiceStyle === 'male'
+            ? 'en-US-AndrewNeural'
+            : 'en-US-AriaNeural'
+          : voiceStyle === 'male'
+            ? 'uz-UZ-SardorNeural'
+            : 'uz-UZ-MadinaNeural';
+
+    const prosody =
+      voiceStyle === 'male'
+        ? { rate: '-5%', pitch: '-1Hz', volume: '+0%' }
+        : { rate: '-6%', pitch: '-2Hz', volume: '+0%' };
+
+    const tts = new MsEdgeTTS({ connectionTimeoutMs: 7000, synthesisTimeoutMs: 12000 });
+    try {
+      await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+      const buf = await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        const { audioStream } = tts.toStream(cleanText, prosody);
+        audioStream.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+        audioStream.on('end', () => resolve(Buffer.concat(chunks)));
+        audioStream.on('error', (err: Error) => reject(err));
+      });
+      if (buf.length < 400) return null;
+      return {
+        audioBase64: buf.toString('base64'),
+        audioMime: 'audio/mpeg',
+        voiceName,
+      };
+    } catch (err) {
+      console.warn('[LIVE VOICE EDGE TTS] failed:', err instanceof Error ? err.message : err);
+      return null;
+    } finally {
+      try {
+        tts.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   app.post('/api/studio/live-voice-turn', async (req: Request, res: Response) => {
     const rawAudio = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
     const rawMime = String(req.body?.mimeType ?? 'audio/webm').split(';')[0].trim() || 'audio/webm';
     const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     const lang = normalizeBotLang(req.body?.language ?? botLanguage);
+    const voiceStyle: 'female' | 'male' = req.body?.voiceStyle === 'male' ? 'male' : 'female';
     const history = Array.isArray(req.body?.history)
       ? req.body.history
           .slice(-10)
@@ -5653,15 +5715,15 @@ async function startServer() {
 
     const langRule =
       lang === 'ru'
-        ? 'Отвечай живо, тепло и естественно на русском языке.'
+        ? 'Отвечай спокойно, тепло, мягко и естественно на русском языке.'
         : lang === 'en'
-          ? 'Speak warmly, naturally, and concisely in English.'
-          : "Jonli, samimiy, sof o‘zbek (lotin) tilida qisqa javob ber. Turkcha yoki begona so‘zlar ishlatma.";
+          ? 'Speak calmly, softly, warmly, and naturally in English.'
+          : "Sokin, yumshoq, samimiy va sof o‘zbek (lotin) tilida qisqa javob ber. Turkcha yoki begona so‘zlar ishlatma.";
 
     const systemInstruction =
-      `Sen NEXUS AI MANAGER — foydalanuvchi bilan JONLI OVOZLI suhbat olib borayotgan aqlli suhbatdoshsan. ` +
+      `Sen NEXUS AI MANAGER — foydalanuvchi bilan JONLI OVOZLI suhbat olib borayotgan mehribon va aqlli suhbatdoshsan. ` +
       `${langRule} ` +
-      `Muhim: javobni oddiy og‘zaki nutq kabi yoz (1–2 qisqa, tushunarli jumla). Hech qanday Markdown (*, #, _), emoji, HTML teglari yoki uzun ro‘yxat ishlatma — bu matn to‘g‘ridan-to‘g‘ri ovozda o‘qiladi.`;
+      `Muhim: javobni oddiy og‘zaki nutq kabi sokin va ravon yoz (1–2 qisqa jumla). Hech qanday Markdown (*, #, _), emoji, HTML teglari yoki uzun ro‘yxat ishlatma — bu matn to‘g‘ridan-to‘g‘ri ovozda o‘qiladi.`;
 
     const stripEmojis = (txt: string) =>
       txt
@@ -5686,14 +5748,25 @@ async function startServer() {
       return;
     }
 
-    const spokenText = stripEmojis(reply).replace(/[‘’`]/g, "'");
+    const spokenText = stripEmojis(reply).replace(/[‘’`ʻʼ]/g, "'");
 
-    // Optional ultra-natural Gemini TTS voice when GEMINI_API_KEY is available
+    // 1. Primary: Free studio-grade native Uzbek/Russian/English neural voice (uz-UZ-MadinaNeural / uz-UZ-SardorNeural)
     let audioBase64: string | null = null;
     let audioMime: string | null = null;
-    let ttsEngine: 'gemini' | 'browser' = 'browser';
+    let ttsEngine: 'edge-neural' | 'gemini' | 'browser' = 'browser';
+
+    if (spokenText) {
+      const edgeRes = await synthesizeEdgeNeuralTts(spokenText, lang, voiceStyle);
+      if (edgeRes) {
+        audioBase64 = edgeRes.audioBase64;
+        audioMime = edgeRes.audioMime;
+        ttsEngine = 'edge-neural';
+      }
+    }
+
+    // 2. Secondary fallback: Gemini TTS warm/soft voices (Sulafat / Vindemiatrix) when GEMINI_API_KEY is available
     const gemKey = getGeminiApiKey();
-    if (gemKey && spokenText) {
+    if (!audioBase64 && gemKey && spokenText) {
       try {
         const ai = new GoogleGenAI({
           apiKey: gemKey,
@@ -5701,10 +5774,10 @@ async function startServer() {
         });
         const ttsPrompt =
           lang === 'ru'
-            ? `Say aloud clearly, warmly, and naturally in Russian:\n\n${spokenText}`
+            ? `Read aloud calmly, softly, and warmly in Russian:\n\n${spokenText}`
             : lang === 'en'
-              ? `Say aloud clearly, warmly, and naturally in English:\n\n${spokenText}`
-              : `Say aloud clearly, warmly, and naturally in pure Uzbek without translating or adding extra words:\n\n${spokenText}`;
+              ? `Read aloud calmly, softly, and warmly in English:\n\n${spokenText}`
+              : `Read aloud calmly, softly, and warmly in pure Uzbek without translating or adding extra words:\n\n${spokenText}`;
         const ttsRes = await ai.models.generateContent({
           model: 'gemini-2.5-flash-preview-tts',
           contents: [{ role: 'user', parts: [{ text: ttsPrompt }] }],
@@ -5713,7 +5786,7 @@ async function startServer() {
             speechConfig: {
               voiceConfig: {
                 prebuiltVoiceConfig: {
-                  voiceName: lang === 'ru' ? 'Charon' : lang === 'en' ? 'Aoede' : 'Aoede',
+                  voiceName: voiceStyle === 'male' ? 'Enceladus' : 'Sulafat',
                 },
               },
             },
@@ -5737,7 +5810,7 @@ async function startServer() {
           ttsEngine = 'gemini';
         }
       } catch (err) {
-        console.warn('[LIVE VOICE TTS] Gemini fallback to browser:', err instanceof Error ? err.message : err);
+        console.warn('[LIVE VOICE TTS] Gemini fallback failed:', err instanceof Error ? err.message : err);
         audioBase64 = null;
         audioMime = null;
       }

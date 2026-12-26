@@ -189,12 +189,20 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [typedText, setTypedText] = useState<string>('');
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [voiceStyle, setVoiceStyle] = useState<'female' | 'male'>(() => {
+    try {
+      return localStorage.getItem('nexus_live_voice_style') === 'male' ? 'male' : 'female';
+    } catch {
+      return 'female';
+    }
+  });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const phaseRef = useRef<VoicePhase>('idle');
   const mutedRef = useRef<boolean>(false);
   const openRef = useRef<boolean>(false);
   const busyRef = useRef<boolean>(false);
+  const voiceStyleRef = useRef<'female' | 'male'>(voiceStyle);
   const levelRef = useRef<number>(0);
   const targetLevelRef = useRef<number>(0);
   const historyRef = useRef<ChatTurn[]>(history);
@@ -226,6 +234,15 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
   useEffect(() => {
     historyRef.current = history;
   }, [history]);
+
+  useEffect(() => {
+    voiceStyleRef.current = voiceStyle;
+    try {
+      localStorage.setItem('nexus_live_voice_style', voiceStyle);
+    } catch {
+      // ignore
+    }
+  }, [voiceStyle]);
 
   const stopPlayback = useCallback(() => {
     if (activeAudioElRef.current) {
@@ -400,6 +417,7 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
       try {
         const body: Record<string, unknown> = {
           language: lang,
+          voiceStyle: voiceStyleRef.current,
           history: historyRef.current.slice(-10),
         };
         if (text && text.trim()) {
@@ -821,8 +839,8 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
       aria-modal="true"
       aria-label="Jonli ovozli AI suhbat"
     >
-      {/* Top minimal language bar */}
-      <div className="w-full max-w-[760px] flex items-center justify-between">
+      {/* Top minimal language & voice bar */}
+      <div className="w-full max-w-[760px] flex items-center justify-between gap-2">
         <div className="inline-flex items-center p-0.5 rounded-full bg-white/5 border border-white/10">
           {(['uz', 'ru', 'en'] as AppLang[]).map((code) => (
             <button
@@ -837,9 +855,27 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
             </button>
           ))}
         </div>
-        <span className="text-[11px] text-white/45 tracking-wide">
-          NEXUS LIVE VOICE
-        </span>
+
+        <div className="inline-flex items-center p-0.5 rounded-full bg-white/5 border border-white/10">
+          <button
+            type="button"
+            onClick={() => setVoiceStyle('female')}
+            className={`px-2.5 py-1 text-[11px] font-medium rounded-full transition-colors ${
+              voiceStyle === 'female' ? 'bg-sky-500/30 text-sky-100' : 'text-white/50 hover:text-white/80'
+            }`}
+          >
+            {lang === 'ru' ? 'Светлана' : lang === 'en' ? 'Aria' : 'Madina'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setVoiceStyle('male')}
+            className={`px-2.5 py-1 text-[11px] font-medium rounded-full transition-colors ${
+              voiceStyle === 'male' ? 'bg-sky-500/30 text-sky-100' : 'text-white/50 hover:text-white/80'
+            }`}
+          >
+            {lang === 'ru' ? 'Дмитрий' : lang === 'en' ? 'Andrew' : 'Sardor'}
+          </button>
+        </div>
       </div>
 
       {/* Center glowing sky-blue orb */}

@@ -18,8 +18,9 @@ import {
   analyzeReferenceVideo,
   decodeAudioFromFile,
   generatePhonkEditVideo,
-  getAllMusicStyles,
   getPhonkStyleMeta,
+  getTrendMusicStyles,
+  type MediaClipInput,
   type PhonkStyle,
   type PhonkVideoResult,
   type ReferenceVideoTemplate,
@@ -27,6 +28,19 @@ import {
 } from '../lib/phonkVideoGenerator';
 import { getVideoTemplate, type VideoTemplate, type VideoTemplateId } from '../lib/videoTemplates';
 import { VideoTemplatesPanel } from './VideoTemplatesPanel';
+
+interface MediaItem {
+  id: string;
+  kind: 'image' | 'video';
+  src: string; // data URL for image, object URL for video
+  thumbUrl: string; // preview image URL
+  durationSec?: number;
+  audioBuffer?: AudioBuffer | null;
+  name?: string;
+}
+
+const CLASSIC_MUSIC_STYLES: PhonkStyle[] = ['chill', 'cinematic', 'dj', 'drift', 'slowed', 'hard'];
+const MAX_MEDIA_ITEMS = 8;
 
 interface MediaStudioCardProps {
   lang: 'uz' | 'ru' | 'en';
@@ -80,6 +94,77 @@ async function compressImageFile(file: File, maxDim = 1280, quality = 0.84): Pro
   return canvas.toDataURL('image/jpeg', quality);
 }
 
+async function readVideoMetadataAndThumb(file: File): Promise<{
+  objectUrl: string;
+  durationSec: number;
+  thumbUrl: string;
+}> {
+  const objectUrl = URL.createObjectURL(file);
+  const { durationSec, thumbUrl } = await new Promise<{ durationSec: number; thumbUrl: string }>(
+    (resolve, reject) => {
+      const video = document.createElement('video');
+      video.preload = 'auto';
+      video.muted = true;
+      video.playsInline = true;
+      video.src = objectUrl;
+
+      let settled = false;
+      const done = (dur: number, thumb: string) => {
+        if (settled) return;
+        settled = true;
+        video.removeAttribute('src');
+        video.load();
+        resolve({ durationSec: dur, thumbUrl: thumb });
+      };
+
+      const fail = (msg: string) => {
+        if (settled) return;
+        settled = true;
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error(msg));
+      };
+
+      const captureFrame = (dur: number) => {
+        let thumb = '';
+        try {
+          const vw = video.videoWidth || 360;
+          const vh = video.videoHeight || 640;
+          const ratio = Math.min(1, 360 / Math.max(vw, vh));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(vw * ratio));
+          canvas.height = Math.max(1, Math.round(vh * ratio));
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            thumb = canvas.toDataURL('image/jpeg', 0.72);
+          }
+        } catch {
+          thumb = '';
+        }
+        done(dur, thumb);
+      };
+
+      video.onloadedmetadata = () => {
+        const dur = Number.isFinite(video.duration) && video.duration > 0 ? Math.min(60, video.duration) : 3.5;
+        const seekAt = Math.min(0.25, Math.max(0, dur * 0.1));
+        if (seekAt > 0 && video.readyState >= 1) {
+          video.onseeked = () => captureFrame(dur);
+          try {
+            video.currentTime = seekAt;
+          } catch {
+            captureFrame(dur);
+          }
+        } else {
+          captureFrame(dur);
+        }
+      };
+
+      video.onerror = () => fail('Video faylini ochib bo‘lmadi. MP4, WebM yoki MOV yuklang.');
+    }
+  );
+  return { objectUrl, durationSec: Math.round(durationSec * 10) / 10, thumbUrl };
+}
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -108,7 +193,9 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const refVideoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [photos, setPhotos] = useState<string[]>([]);
+  const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
+  const [keepClipAudio, setKeepClipAudio] = useState<boolean>(false);
+  const mediaItemsRef = useRef<MediaItem[]>([]);
   const [note, setNote] = useState<string>('');
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [analysisSummary, setAnalysisSummary] = useState<string>('');
@@ -117,15 +204,21 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   const [statusOk, setStatusOk] = useState<string | null>(null);
 
   // Studio mode & CapCut-style template selection
-  const [studioTab, setStudioTab] = useState<'templates' | 'manual'>('templates');
-  const [selectedTemplateId, setSelectedTemplateId] = useState<VideoTemplateId | null>('velocity_beat');
+  const [studioTab, setStudioTab] = useState<'templates' | 'manual'>('manual');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<VideoTemplateId | null>(null);
 
   // Music & transition settings
-  const [phonkStyle, setPhonkStyle] = useState<PhonkStyle>('drift');
-  const [transitionType, setTransitionType] = useState<TransitionType>('whip');
+  const [phonkStyle, setPhonkStyle] = useState<PhonkStyle>('ozon_trend');
+  const [transitionType, setTransitionType] = useState<TransitionType>('auto');
   const [durationSec, setDurationSec] = useState<number>(15);
   const [hookTitle, setHookTitle] = useState<string>('TAYYOR BO‘LDI!');
   const [ctaLine, setCtaLine] = useState<string>('Buyurtma berish uchun yozing!');
+
+  const photos = mediaItems.filter((m) => m.kind === 'image').map((m) => m.src);
+  const videoClips = mediaItems.filter((m) => m.kind === 'video');
+  const totalVideoSec = Math.round(
+    videoClips.reduce((sum, v) => sum + (v.durationSec || 3.5), 0) * 10
+  ) / 10;
 
   // Custom uploaded audio + trim slice
   const [audioFileName, setAudioFileName] = useState<string>('');
@@ -156,8 +249,17 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   }, [videoResult?.url]);
 
   useEffect(() => {
+    mediaItemsRef.current = mediaItems;
+  }, [mediaItems]);
+
+  useEffect(() => {
     return () => {
       previewCtxRef.current?.close().catch(() => {});
+      mediaItemsRef.current.forEach((item) => {
+        if (item.kind === 'video' && item.src.startsWith('blob:')) {
+          URL.revokeObjectURL(item.src);
+        }
+      });
     };
   }, []);
 
@@ -174,21 +276,83 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     setStatusError(null);
     setStatusOk(null);
     try {
-      const remaining = Math.max(0, 6 - photos.length);
-      const picked = Array.from(fileList)
-        .filter((f) => f.type.startsWith('image/'))
-        .slice(0, remaining);
-      if (picked.length === 0) {
-        setStatusError('Faqat rasm fayllari (JPG, PNG, WEBP) qabul qilinadi (maks. 6 ta).');
+      const remaining = Math.max(0, MAX_MEDIA_ITEMS - mediaItems.length);
+      if (remaining === 0) {
+        setStatusError(`Maksimal ${MAX_MEDIA_ITEMS} ta rasm yoki video yuklash mumkin.`);
         return;
       }
-      const compressed = await Promise.all(picked.map((f) => compressImageFile(f)));
-      setPhotos((prev) => [...prev, ...compressed].slice(0, 6));
+      const picked = Array.from(fileList)
+        .filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
+        .slice(0, remaining);
+      if (picked.length === 0) {
+        setStatusError('Rasm (JPG, PNG, WEBP) yoki qisqa video (MP4, WebM, MOV) yuklang.');
+        return;
+      }
+
+      const added: MediaItem[] = [];
+      for (const file of picked) {
+        if (file.type.startsWith('video/')) {
+          const meta = await readVideoMetadataAndThumb(file);
+          let clipAudio: AudioBuffer | null = null;
+          try {
+            clipAudio = await decodeAudioFromFile(file);
+          } catch {
+            clipAudio = null;
+          }
+          added.push({
+            id: `v-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            kind: 'video',
+            src: meta.objectUrl,
+            thumbUrl: meta.thumbUrl,
+            durationSec: meta.durationSec,
+            audioBuffer: clipAudio,
+            name: file.name,
+          });
+        } else {
+          const compressed = await compressImageFile(file);
+          added.push({
+            id: `i-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            kind: 'image',
+            src: compressed,
+            thumbUrl: compressed,
+            name: file.name,
+          });
+        }
+      }
+      setMediaItems((prev) => [...prev, ...added].slice(0, MAX_MEDIA_ITEMS));
+      const addedVideos = added.filter((a) => a.kind === 'video');
+      if (addedVideos.length > 0) {
+        const secs = Math.round(addedVideos.reduce((s, v) => s + (v.durationSec || 0), 0) * 10) / 10;
+        setStatusOk(
+          `${addedVideos.length} ta video qo‘shildi (${secs}s). Montajda har bir video kesilmasdan TO‘LIQ ko‘rsatiladi!`
+        );
+      }
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : 'Rasm yuklashda xatolik.');
+      setStatusError(err instanceof Error ? err.message : 'Fayl yuklashda xatolik.');
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleRemoveMediaItem = (id: string) => {
+    setMediaItems((prev) => {
+      const target = prev.find((m) => m.id === id);
+      if (target && target.kind === 'video' && target.src.startsWith('blob:')) {
+        URL.revokeObjectURL(target.src);
+      }
+      return prev.filter((m) => m.id !== id);
+    });
+  };
+
+  const handleClearMediaItems = () => {
+    mediaItems.forEach((m) => {
+      if (m.kind === 'video' && m.src.startsWith('blob:')) {
+        URL.revokeObjectURL(m.src);
+      }
+    });
+    setMediaItems([]);
+    setAnalysisSummary('');
+    setGeneratedPost('');
   };
 
   const handleAudioSelected = async (fileList: FileList | null) => {
@@ -345,8 +509,8 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
 
   const handleGenerateVideo = async (overrideTpl?: VideoTemplate) => {
     if (!guardOwner()) return;
-    if (photos.length === 0) {
-      setStatusError('Video yaratish uchun avval kamida 1 ta rasm yuklang.');
+    if (mediaItems.length === 0) {
+      setStatusError('Video yaratish uchun avval kamida 1 ta rasm yoki qisqa video yuklang.');
       return;
     }
     stopAudioPreview();
@@ -377,9 +541,19 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         ? { buffer: refTemplate.audioBuffer, startSec: 0 }
         : null;
 
+    const mediaClips: MediaClipInput[] = mediaItems.map((m) => ({
+      kind: m.kind,
+      src: m.src,
+      durationSec: m.durationSec,
+      audioBuffer: m.audioBuffer ?? null,
+      name: m.name,
+    }));
+
     try {
       const result = await generatePhonkEditVideo({
         images: photos,
+        mediaClips,
+        keepClipAudio,
         hookTitle: activeHook,
         ctaLine: activeCta,
         brandLabel: selectedChannelTitle || undefined,
@@ -397,11 +571,12 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       });
       setVideoResult(result);
       const tplLabel = activeTemplateId ? getVideoTemplate(activeTemplateId)?.name : null;
+      const styleLabel = getPhonkStyleMeta(activeStyle).label;
       onAudit(
-        `Video Edit (${tplLabel ? `${tplLabel}, ` : ''}${activeStyle}, ${activeTransition}, ${activeDuration}s)`
+        `Video Edit (${tplLabel ? `${tplLabel}, ` : ''}${styleLabel}, ${activeTransition}, ${result.durationSec}s)`
       );
       setStatusOk(
-        `Video tayyor!${tplLabel ? ` (${tplLabel})` : ''} (${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB, ${result.extension.toUpperCase()} — 100% bepul).`
+        `Video tayyor!${tplLabel ? ` (${tplLabel})` : ''} (${result.durationSec}s, ${(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB, ${result.extension.toUpperCase()} — 100% bepul).`
       );
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Video yaratishda xatolik.');
@@ -483,11 +658,11 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           <span>{title}</span>
         </h3>
         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-          Sokin · DJ · Phonk · O‘z musiqangiz · Namuna video
+          3–4s kliplar (to‘liq) · Trend qo‘shiqlar (Ozon, Reels) · 8 xil o‘tish
         </span>
       </div>
 
-      {/* Photo Upload Dropzone */}
+      {/* Photo & Short Video Clip Upload Dropzone */}
       <div
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -498,13 +673,13 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="text-xs text-slate-600 dark:text-slate-300">
-            Mahsulot rasmini yuklang (1–6 ta: pishiriq, tort, kiyim va h.k.).
+            Rasm yoki qisqa video (3–4s MP4/MOV/WebM) yuklang — har bir video to‘liq qo‘yiladi (maks. {MAX_MEDIA_ITEMS} ta).
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,video/*"
               multiple
               className="hidden"
               onChange={(e) => void handleFilesSelected(e.target.files)}
@@ -515,17 +690,14 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 rounded-md hover:opacity-90"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Rasm yuklash</span>
+              <span>Rasm / Video yuklash</span>
             </button>
-            {photos.length > 0 && (
+            {mediaItems.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setPhotos([]);
-                  setAnalysisSummary('');
-                  setGeneratedPost('');
-                }}
+                onClick={handleClearMediaItems}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 rounded-md"
+                aria-label="Hammasini o'chirish"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -533,24 +705,60 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           </div>
         </div>
 
-        {photos.length > 0 && (
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-            {photos.map((src, idx) => (
-              <div
-                key={`${idx}-${src.slice(-12)}`}
-                className="relative aspect-square rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 bg-black"
-              >
-                <img src={src} alt={`Yuklangan rasm ${idx + 1}`} className="w-full h-full object-cover" />
-                <button
-                  type="button"
-                  onClick={() => setPhotos((prev) => prev.filter((_, i) => i !== idx))}
-                  className="absolute top-1 right-1 p-0.5 rounded-full bg-black/70 text-white hover:bg-rose-600"
-                  aria-label="O'chirish"
+        {mediaItems.length > 0 && (
+          <div className="space-y-2">
+            <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-8 gap-2">
+              {mediaItems.map((item, idx) => (
+                <div
+                  key={item.id}
+                  className="relative aspect-square rounded-md overflow-hidden border border-slate-200 dark:border-slate-700 bg-black"
                 >
-                  <X className="w-3 h-3" />
-                </button>
+                  {item.thumbUrl ? (
+                    <img
+                      src={item.thumbUrl}
+                      alt={item.name || `Media ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-white/70">
+                      <Video className="w-5 h-5" />
+                    </div>
+                  )}
+                  {item.kind === 'video' && (
+                    <span className="absolute bottom-1 left-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-white">
+                      <Video className="w-2.5 h-2.5" />
+                      {item.durationSec ? `${item.durationSec}s` : 'video'}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveMediaItem(item.id)}
+                    className="absolute top-1 right-1 p-0.5 rounded-full bg-black/70 text-white hover:bg-rose-600"
+                    aria-label="O'chirish"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {videoClips.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-700 dark:text-slate-300">
+                <span>
+                  <strong>{videoClips.length} ta video</strong> — to‘liq ko‘rsatiladi (~{totalVideoSec}s
+                  {photos.length > 0 ? ` + ${photos.length} rasm` : ''})
+                </span>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={keepClipAudio}
+                    onChange={(e) => setKeepClipAudio(e.target.checked)}
+                    className="rounded border-slate-300 accent-purple-600"
+                  />
+                  <span>Videodagi asl ovozni ham qo‘shish</span>
+                </label>
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>
@@ -635,8 +843,8 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         {studioTab === 'templates' && (
           <VideoTemplatesPanel
             selectedTemplateId={selectedTemplateId}
-            previewPhoto={photos[0] ?? null}
-            hasPhotos={photos.length > 0}
+            previewPhoto={mediaItems[0]?.thumbUrl ?? null}
+            hasPhotos={mediaItems.length > 0}
             rendering={rendering}
             onSelectTemplate={handleSelectTemplate}
             onClearTemplate={() => setSelectedTemplateId(null)}
@@ -660,30 +868,46 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
               disabled={Boolean(audioBuffer)}
               className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md disabled:opacity-60"
             >
-              {getAllMusicStyles().map((st) => {
-                const meta = getPhonkStyleMeta(st);
-                return (
-                  <option key={st} value={st}>
-                    {meta.label} ({meta.bpm} BPM)
-                  </option>
-                );
-              })}
+              <optgroup label="🔥 Trend qo‘shiqlar (Ozon, Reels)">
+                {getTrendMusicStyles().map((st) => {
+                  const meta = getPhonkStyleMeta(st);
+                  return (
+                    <option key={st} value={st}>
+                      {meta.label} ({meta.bpm} BPM)
+                    </option>
+                  );
+                })}
+              </optgroup>
+              <optgroup label="🎵 Klassik & DJ / Phonk">
+                {CLASSIC_MUSIC_STYLES.map((st) => {
+                  const meta = getPhonkStyleMeta(st);
+                  return (
+                    <option key={st} value={st}>
+                      {meta.label} ({meta.bpm} BPM)
+                    </option>
+                  );
+                })}
+              </optgroup>
             </select>
           </label>
 
           <label className="space-y-1">
             <span className="text-[10px] font-medium text-slate-500 uppercase tracking-wide">
-              O‘tish animatsiyasi
+              O‘tish effekti
             </span>
             <select
               value={transitionType}
               onChange={(e) => setTransitionType(e.target.value as TransitionType)}
               className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md"
             >
-              <option value="auto">Avto Mix (Eng chiroyli)</option>
+              <option value="auto">Avto Har xil (Takrorlanmaydi)</option>
               <option value="crosszoom">Zoom Crossfade (Silliq)</option>
-              <option value="whip">Whip Slide (Dinamik)</option>
-              <option value="iris">Iris Flash (Yorug‘ ochilish)</option>
+              <option value="whip">Whip Slide (Yonma-yon)</option>
+              <option value="slideup">Slide Up (Pastdan yuqoriga)</option>
+              <option value="zoomout">Zoom Out (Orqaga ochilish)</option>
+              <option value="spinzoom">Spin Zoom (Aylanib kirish)</option>
+              <option value="flashcut">Flash Cut (Foto chaqnash)</option>
+              <option value="iris">Iris Flash (Doira ochilish)</option>
               <option value="dissolve">Cinema Dissolve (Yumshoq)</option>
             </select>
           </label>
@@ -886,7 +1110,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         {/* Render Button */}
         <button
           type="button"
-          disabled={rendering || photos.length === 0}
+          disabled={rendering || mediaItems.length === 0}
           onClick={() => void handleGenerateVideo()}
           className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-purple-600 hover:bg-purple-700 text-white rounded-md disabled:opacity-50"
         >

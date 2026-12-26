@@ -1,7 +1,37 @@
 import { getVideoTemplate, type TemplateFrameMode, type VideoTemplateId } from './videoTemplates';
 
-export type PhonkStyle = 'chill' | 'cinematic' | 'dj' | 'drift' | 'slowed' | 'hard';
-export type TransitionType = 'auto' | 'crosszoom' | 'whip' | 'iris' | 'dissolve';
+export type PhonkStyle =
+  | 'ozon_trend'
+  | 'tiktok_viral'
+  | 'deep_house'
+  | 'brazil_phonk'
+  | 'acoustic_soft'
+  | 'retro_wave'
+  | 'chill'
+  | 'cinematic'
+  | 'dj'
+  | 'drift'
+  | 'slowed'
+  | 'hard';
+
+export type TransitionType =
+  | 'auto'
+  | 'crosszoom'
+  | 'whip'
+  | 'iris'
+  | 'dissolve'
+  | 'flashcut'
+  | 'zoomout'
+  | 'slideup'
+  | 'spinzoom';
+
+export interface MediaClipInput {
+  kind: 'image' | 'video';
+  src: string; // data URL for image, blob URL for video
+  durationSec?: number; // real duration for video clips
+  audioBuffer?: AudioBuffer | null; // optional extracted audio for clip
+  name?: string;
+}
 
 export interface CustomAudioOption {
   buffer: AudioBuffer;
@@ -22,7 +52,9 @@ export interface ReferenceVideoTemplate {
 }
 
 export interface PhonkVideoOptions {
-  images: string[]; // data URLs (1..6)
+  images: string[]; // data URLs (1..6) - kept for backwards compatibility
+  mediaClips?: MediaClipInput[]; // optional mixed video+photo clips (videos play in FULL!)
+  keepClipAudio?: boolean; // mix original audio from uploaded video clips
   hookTitle: string;
   ctaLine: string;
   brandLabel?: string;
@@ -62,6 +94,96 @@ export interface MusicStyleConfig {
 }
 
 const PHONK_CONFIGS: Record<PhonkStyle, MusicStyleConfig> = {
+  ozon_trend: {
+    bpm: 118,
+    label: 'Ozon / Promo Trend',
+    shortDesc: 'Yorqin, zamonaviy reklama ritmi',
+    accent: '#005bff',
+    accent2: '#f91155',
+    cowbellNotes: [523.25, 0, 659.25, 0, 783.99, 0, 659.25, 0, 587.33, 0, 698.46, 0, 880.0, 0, 783.99, 0],
+    bassNotes: [65.41, 0, 0, 65.41, 0, 0, 73.42, 0, 58.27, 0, 0, 58.27, 0, 0, 87.31, 0],
+    reverbMix: 0.26,
+    shakeStrength: 7,
+    rgbSplitStrength: 3,
+    dropBeat: 2,
+    mood: 'club',
+    transitionDur: 0.5,
+  },
+  tiktok_viral: {
+    bpm: 124,
+    label: 'Viral Reels Beat',
+    shortDesc: 'Trend, quvnoq, tez ilashadi',
+    accent: '#22d3ee',
+    accent2: '#f43f5e',
+    cowbellNotes: [587.33, 0, 587.33, 659.25, 0, 523.25, 0, 440.0, 523.25, 0, 523.25, 659.25, 0, 783.99, 659.25, 0],
+    bassNotes: [73.42, 0, 73.42, 0, 65.41, 0, 55.0, 0, 65.41, 0, 65.41, 0, 82.41, 0, 73.42, 0],
+    reverbMix: 0.24,
+    shakeStrength: 10,
+    rgbSplitStrength: 5,
+    dropBeat: 2,
+    mood: 'club',
+    transitionDur: 0.44,
+  },
+  deep_house: {
+    bpm: 122,
+    label: 'Deep House Night',
+    shortDesc: 'Silliq, hashamatli tungi vibe',
+    accent: '#38bdf8',
+    accent2: '#818cf8',
+    cowbellNotes: [392.0, 0, 0, 466.16, 0, 523.25, 0, 392.0, 349.23, 0, 0, 440.0, 0, 523.25, 0, 349.23],
+    bassNotes: [49.0, 0, 49.0, 0, 49.0, 0, 55.0, 0, 43.65, 0, 43.65, 0, 55.0, 0, 49.0, 0],
+    reverbMix: 0.4,
+    shakeStrength: 6,
+    rgbSplitStrength: 2,
+    dropBeat: 4,
+    mood: 'club',
+    transitionDur: 0.56,
+  },
+  brazil_phonk: {
+    bpm: 136,
+    label: 'Brazilian Phonk',
+    shortDesc: 'Viral funk-phonk energiya',
+    accent: '#10b981',
+    accent2: '#facc15',
+    cowbellNotes: [659.25, 0, 659.25, 783.99, 659.25, 622.25, 0, 523.25, 659.25, 0, 783.99, 880.0, 783.99, 0, 659.25, 0],
+    bassNotes: [65.41, 0, 65.41, 0, 0, 65.41, 77.78, 0, 58.27, 0, 58.27, 0, 0, 77.78, 65.41, 0],
+    reverbMix: 0.18,
+    shakeStrength: 18,
+    rgbSplitStrength: 10,
+    dropBeat: 4,
+    mood: 'phonk',
+    transitionDur: 0.38,
+  },
+  acoustic_soft: {
+    bpm: 88,
+    label: 'Yumshoq Akustik',
+    shortDesc: 'Sokin, iliq, pishiriq va oilaviy',
+    accent: '#fbbf24',
+    accent2: '#fed7aa',
+    cowbellNotes: [329.63, 0, 392.0, 0, 493.88, 0, 392.0, 0, 293.66, 0, 369.99, 0, 440.0, 0, 369.99, 0],
+    bassNotes: [82.41, 0, 0, 0, 82.41, 0, 0, 0, 73.42, 0, 0, 0, 73.42, 0, 0, 0],
+    reverbMix: 0.58,
+    shakeStrength: 0,
+    rgbSplitStrength: 0,
+    dropBeat: 1,
+    mood: 'calm',
+    transitionDur: 0.74,
+  },
+  retro_wave: {
+    bpm: 110,
+    label: 'Synthwave Retro',
+    shortDesc: 'Nostalgik neon 80-yillar trendi',
+    accent: '#ec4899',
+    accent2: '#22d3ee',
+    cowbellNotes: [440.0, 523.25, 659.25, 523.25, 440.0, 523.25, 659.25, 783.99, 392.0, 493.88, 587.33, 493.88, 349.23, 440.0, 523.25, 659.25],
+    bassNotes: [55.0, 0, 55.0, 0, 55.0, 0, 55.0, 0, 49.0, 0, 49.0, 0, 43.65, 0, 43.65, 0],
+    reverbMix: 0.44,
+    shakeStrength: 7,
+    rgbSplitStrength: 4,
+    dropBeat: 2,
+    mood: 'club',
+    transitionDur: 0.52,
+  },
   chill: {
     bpm: 82,
     label: 'Sokin Lo-Fi',
@@ -158,8 +280,25 @@ export function getPhonkStyleMeta(style: PhonkStyle): MusicStyleConfig {
   return PHONK_CONFIGS[style];
 }
 
+export function getTrendMusicStyles(): PhonkStyle[] {
+  return ['ozon_trend', 'tiktok_viral', 'deep_house', 'brazil_phonk', 'acoustic_soft', 'retro_wave'];
+}
+
 export function getAllMusicStyles(): PhonkStyle[] {
-  return ['chill', 'cinematic', 'dj', 'drift', 'slowed', 'hard'];
+  return [
+    'ozon_trend',
+    'tiktok_viral',
+    'deep_house',
+    'brazil_phonk',
+    'acoustic_soft',
+    'retro_wave',
+    'chill',
+    'cinematic',
+    'dj',
+    'drift',
+    'slowed',
+    'hard',
+  ];
 }
 
 export async function decodeAudioFromFile(file: File): Promise<AudioBuffer> {
@@ -679,9 +818,34 @@ interface EmberParticle {
   alpha: number;
 }
 
+type DrawableMedia = HTMLImageElement | HTMLVideoElement;
+
+function getMediaDimensions(media: DrawableMedia): { width: number; height: number } {
+  if (media instanceof HTMLVideoElement) {
+    return { width: Math.max(1, media.videoWidth || 720), height: Math.max(1, media.videoHeight || 1280) };
+  }
+  return { width: Math.max(1, media.width), height: Math.max(1, media.height) };
+}
+
+function loadVideoElement(src: string): Promise<{ el: HTMLVideoElement; durationSec: number }> {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.loop = false;
+    v.onloadeddata = () => {
+      const d = Number.isFinite(v.duration) && v.duration > 0.2 ? v.duration : 3.5;
+      resolve({ el: v, durationSec: d });
+    };
+    v.onerror = () => reject(new Error('Yuklangan videoni o‘qib bo‘lmadi. MP4 yoki WEBM yuklang.'));
+    v.src = src;
+  });
+}
+
 function drawCoverImage(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: DrawableMedia,
   w: number,
   h: number,
   scale: number,
@@ -690,7 +854,8 @@ function drawCoverImage(
   rotateRad: number,
   alpha = 1
 ) {
-  const imgRatio = img.width / Math.max(1, img.height);
+  const dim = getMediaDimensions(img);
+  const imgRatio = dim.width / dim.height;
   const canvasRatio = w / h;
   let drawW = w;
   let drawH = h;
@@ -736,13 +901,10 @@ function buildCutSchedule(
   customAudio?: CustomAudioOption | null,
   referenceTemplate?: ReferenceVideoTemplate | null
 ): number[] {
-  // 1. If reference video had clear detected cuts, use them!
   if (referenceTemplate && referenceTemplate.cutTimesSec.length >= 2) {
     const cuts = [0, ...referenceTemplate.cutTimesSec.filter((t) => t > 0.6 && t < durationSec - 0.8)];
     if (cuts.length >= 2) return cuts;
   }
-
-  // 2. If custom audio is provided, align scene cuts to strong detected beats
   if (customAudio) {
     const peaks = detectBeatTimesFromAudio(customAudio.buffer, customAudio.startSec, durationSec);
     const cuts: number[] = [0];
@@ -754,8 +916,6 @@ function buildCutSchedule(
     }
     if (cuts.length >= 2) return cuts;
   }
-
-  // 3. Otherwise evenly musical bar-synced cuts
   const segmentLen =
     cfg.mood === 'calm'
       ? Math.max(2.6, durationSec / Math.max(2, imageCount))
@@ -769,7 +929,7 @@ function buildCutSchedule(
 
 function drawPolaroidFrame(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: DrawableMedia,
   w: number,
   h: number,
   angle: number,
@@ -779,13 +939,11 @@ function drawPolaroidFrame(
 ) {
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-  // Blurred darkened background copy
   ctx.save();
   ctx.filter = 'blur(20px) brightness(0.42)';
   drawCoverImage(ctx, img, w, h, 1.2, 0, 0, 0, 1);
   ctx.restore();
 
-  // Floating white Polaroid card
   const cardW = w * 0.78;
   const cardH = cardW * 1.18;
   const pad = 24;
@@ -810,7 +968,8 @@ function drawPolaroidFrame(
   ctx.beginPath();
   ctx.rect(imgX, imgY, imgW, imgH);
   ctx.clip();
-  const r = img.width / Math.max(1, img.height);
+  const dim = getMediaDimensions(img);
+  const r = dim.width / dim.height;
   const tr = imgW / imgH;
   const dw = r > tr ? imgH * r : imgW;
   const dh = r > tr ? imgH : imgW / r;
@@ -829,7 +988,7 @@ function drawPolaroidFrame(
 
 function drawSplitCollageFrame(
   ctx: CanvasRenderingContext2D,
-  imgs: HTMLImageElement[],
+  imgs: DrawableMedia[],
   sceneIdx: number,
   w: number,
   h: number,
@@ -848,7 +1007,8 @@ function drawSplitCollageFrame(
     ctx.beginPath();
     ctx.rect(0, py + (i === 0 ? 0 : gap / 2), w, panelH - (i === count - 1 ? gap / 2 : gap));
     ctx.clip();
-    const imgR = img.width / Math.max(1, img.height);
+    const dim = getMediaDimensions(img);
+    const imgR = dim.width / dim.height;
     const boxR = w / panelH;
     const dw = imgR > boxR ? panelH * imgR * 1.15 : w * 1.15;
     const dh = imgR > boxR ? panelH * 1.15 : (w / imgR) * 1.15;
@@ -1016,6 +1176,8 @@ function drawTemplateChrome(
 export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promise<PhonkVideoResult> {
   const {
     images,
+    mediaClips,
+    keepClipAudio = false,
     hookTitle,
     ctaLine,
     brandLabel,
@@ -1028,12 +1190,35 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
     onProgress,
     signal,
   } = options;
-  if (!images.length) {
-    throw new Error('Kamida 1 ta rasm yuklang.');
+
+  const normalizedInputs: MediaClipInput[] =
+    mediaClips && mediaClips.length > 0
+      ? mediaClips.slice(0, 8)
+      : images.slice(0, 6).map((src) => ({ kind: 'image' as const, src }));
+
+  if (!normalizedInputs.length) {
+    throw new Error('Kamida 1 ta rasm yoki video yuklang.');
   }
 
-  onProgress?.(4, 'Rasmlar tayyorlanmoqda...');
-  const loadedImages = await Promise.all(images.slice(0, 6).map(loadImage));
+  onProgress?.(4, 'Media fayllar tayyorlanmoqda...');
+  interface LoadedClip {
+    kind: 'image' | 'video';
+    el: DrawableMedia;
+    nativeDuration: number;
+    audioBuffer?: AudioBuffer | null;
+  }
+  const loadedClips: LoadedClip[] = await Promise.all(
+    normalizedInputs.map(async (item) => {
+      if (item.kind === 'video') {
+        const { el, durationSec: vd } = await loadVideoElement(item.src);
+        return { kind: 'video', el, nativeDuration: vd, audioBuffer: item.audioBuffer ?? null };
+      }
+      const el = await loadImage(item.src);
+      return { kind: 'image', el, nativeDuration: 0, audioBuffer: null };
+    })
+  );
+  const loadedImages: DrawableMedia[] = loadedClips.map((c) => c.el);
+  const hasVideoClips = loadedClips.some((c) => c.kind === 'video');
 
   const W = 720;
   const H = 1280;
@@ -1059,9 +1244,25 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
     shakeStrength: frameMode === 'velocity' || frameMode === 'flash' ? Math.max(baseCfg.shakeStrength, 12) : baseCfg.shakeStrength,
   };
 
-  const cutTimes = buildCutSchedule(durationSec, cfg, loadedImages.length, customAudio, referenceTemplate);
+  // Build cut schedule: when user uploaded short videos (e.g. 3-4s), play EACH VIDEO IN FULL!
+  let cutTimes: number[] = [];
+  let effectiveDurationSec = durationSec;
+  if (hasVideoClips) {
+    const rawTotalVideo = loadedClips.reduce((acc, c) => acc + (c.kind === 'video' ? c.nativeDuration : 0), 0);
+    const photoCount = loadedClips.filter((c) => c.kind === 'image').length;
+    const perPhotoDur = photoCount > 0 ? Math.max(2.5, Math.min(4, (Math.max(durationSec, rawTotalVideo) - rawTotalVideo) / photoCount)) : 0;
+    let cursor = 0;
+    for (const c of loadedClips) {
+      cutTimes.push(Number(cursor.toFixed(2)));
+      cursor += c.kind === 'video' ? c.nativeDuration : perPhotoDur;
+    }
+    effectiveDurationSec = Math.min(60, Math.max(3, cursor));
+  } else {
+    cutTimes = buildCutSchedule(durationSec, cfg, loadedImages.length, customAudio, referenceTemplate);
+  }
+
   const beatTimes = customAudio
-    ? detectBeatTimesFromAudio(customAudio.buffer, customAudio.startSec, durationSec)
+    ? detectBeatTimesFromAudio(customAudio.buffer, customAudio.startSec, effectiveDurationSec)
     : [];
 
   const { mimeType, extension } = pickSupportedMimeType();
@@ -1082,7 +1283,7 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
     ...dest.stream.getAudioTracks(),
   ]);
 
-  const safeDurationSec = Math.max(5, Math.min(60, Math.round(durationSec)));
+  const safeDurationSec = Math.max(3, Math.min(60, Math.round(effectiveDurationSec)));
   const videoBitsPerSecond =
     safeDurationSec <= 15
       ? 3_800_000
@@ -1112,11 +1313,26 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
   }));
 
   const beatDur = 60 / cfg.bpm;
-  const dropTimeSec = customAudio ? Math.min(1.6, cutTimes[1] ?? 1.2) : cfg.dropBeat * beatDur;
+  const dropTimeSec = customAudio || hasVideoClips ? Math.min(1.6, cutTimes[1] ?? 1.2) : cfg.dropBeat * beatDur;
   const hookText = (hookTitle || 'YANGI MAHSULOT').trim().toUpperCase();
   const ctaText = (ctaLine || '').trim();
   const brandText = (brandLabel || '').trim();
-  const transModes: Exclude<TransitionType, 'auto'>[] = ['crosszoom', 'whip', 'iris', 'dissolve'];
+
+  // Rich variety of 8 transitions — shuffled so consecutive cuts NEVER repeat the same effect!
+  const transModes: Exclude<TransitionType, 'auto'>[] = [
+    'crosszoom',
+    'whip',
+    'iris',
+    'flashcut',
+    'slideup',
+    'zoomout',
+    'spinzoom',
+    'dissolve',
+  ];
+  const cutTransitionOrder: Exclude<TransitionType, 'auto'>[] = cutTimes.map((_, idx) => {
+    if (transition !== 'auto') return transition;
+    return transModes[(idx * 3 + Math.floor(idx / 2)) % transModes.length];
+  });
 
   const stopRecordingPromise = new Promise<Blob>((resolve, reject) => {
     recorder.onstop = () => {
@@ -1138,12 +1354,31 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
   );
   const audioStart = audioCtx.currentTime + 0.06;
   if (customAudio) {
-    scheduleCustomAudioSlice(audioCtx, dest, customAudio, durationSec, audioStart);
+    scheduleCustomAudioSlice(audioCtx, dest, customAudio, effectiveDurationSec, audioStart);
   } else {
-    scheduleSynthesizedTrack(audioCtx, dest, cfg, durationSec, audioStart);
+    scheduleSynthesizedTrack(audioCtx, dest, cfg, effectiveDurationSec, audioStart);
   }
+
+  // Optionally mix original audio of uploaded video clips at their exact full-duration timeline offsets
+  if (keepClipAudio && hasVideoClips) {
+    loadedClips.forEach((clip, idx) => {
+      if (clip.kind === 'video' && clip.audioBuffer) {
+        const offset = cutTimes[idx] ?? 0;
+        scheduleCustomAudioSlice(
+          audioCtx,
+          dest,
+          { buffer: clip.audioBuffer, startSec: 0, volume: customAudio ? 0.45 : 0.72 },
+          clip.nativeDuration,
+          audioStart + offset
+        );
+      }
+    });
+  }
+
   recorder.start(100);
 
+  let activeVideoEl: HTMLVideoElement | null = null;
+  let lastSceneIdx = -1;
   const startedAt = performance.now();
 
   let blob: Blob;
@@ -1152,6 +1387,7 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
       let lastTick = startedAt;
       const render = (now: number) => {
         if (signal?.aborted) {
+          if (activeVideoEl) activeVideoEl.pause();
           if (recorder.state !== 'inactive') recorder.stop();
           reject(new Error('Video yaratish bekor qilindi.'));
           return;
@@ -1161,29 +1397,53 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
         const dt = Math.min(0.08, (now - lastTick) / 1000);
         lastTick = now;
 
-        if (elapsed >= durationSec) {
+        if (elapsed >= effectiveDurationSec) {
           onProgress?.(98, 'Video yakunlanmoqda...');
+          loadedClips.forEach((c) => {
+            if (c.el instanceof HTMLVideoElement) c.el.pause();
+          });
           if (recorder.state !== 'inactive') recorder.stop();
           resolve();
           return;
         }
 
-        const pct = Math.min(97, Math.round(10 + (elapsed / durationSec) * 87));
-        onProgress?.(pct, elapsed < dropTimeSec ? 'Silliq kirish (Intro)...' : 'Chiroyli o‘tish va montaj...');
+        const pct = Math.min(97, Math.round(10 + (elapsed / effectiveDurationSec) * 87));
+        onProgress?.(
+          pct,
+          hasVideoClips ? 'Videolar to‘liq birlashtirilmoqda...' : elapsed < dropTimeSec ? 'Silliq kirish (Intro)...' : 'Har xil o‘tish va montaj...'
+        );
 
-        // Current scene index & smooth transition progress
         let sceneIdx = 0;
         for (let i = 0; i < cutTimes.length; i++) {
           if (elapsed >= cutTimes[i]) sceneIdx = i;
         }
         const sceneStart = cutTimes[sceneIdx];
-        const nextCut = cutTimes[sceneIdx + 1] ?? durationSec;
+        const nextCut = cutTimes[sceneIdx + 1] ?? effectiveDurationSec;
         const sceneProgress = Math.max(0, Math.min(1, (elapsed - sceneStart) / Math.max(0.5, nextCut - sceneStart)));
         const rawTrans = sceneIdx > 0 ? Math.max(0, Math.min(1, (elapsed - sceneStart) / cfg.transitionDur)) : 1;
         const transEased = easeInOutCubic(rawTrans);
 
         const currImg = loadedImages[sceneIdx % loadedImages.length];
         const prevImg = loadedImages[Math.max(0, sceneIdx - 1) % loadedImages.length];
+
+        // Keep live video clip playing cleanly in FULL from 0 to its end!
+        if (sceneIdx !== lastSceneIdx) {
+          if (activeVideoEl && activeVideoEl !== currImg) {
+            activeVideoEl.pause();
+          }
+          if (currImg instanceof HTMLVideoElement) {
+            try {
+              currImg.currentTime = 0;
+              void currImg.play().catch(() => {});
+            } catch {
+              // ignore
+            }
+            activeVideoEl = currImg;
+          } else {
+            activeVideoEl = null;
+          }
+          lastSceneIdx = sceneIdx;
+        }
 
         // Beat pulse (from custom audio peaks OR BPM clock)
         let punch = 0;
@@ -1205,26 +1465,33 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
             : 0;
 
         const camModes = [
-          { panX: 0, panY: 0, zoomA: 1.06, zoomB: 1.18, tilt: 0 },
-          { panX: -24, panY: -18, zoomA: 1.22, zoomB: 1.08, tilt: -0.015 },
-          { panX: 26, panY: 14, zoomA: 1.08, zoomB: 1.24, tilt: 0.015 },
-          { panX: 0, panY: 22, zoomA: 1.18, zoomB: 1.07, tilt: -0.01 },
+          { panX: 0, panY: 0, zoomA: 1.03, zoomB: 1.12, tilt: 0 },
+          { panX: -18, panY: -12, zoomA: 1.12, zoomB: 1.04, tilt: -0.01 },
+          { panX: 18, panY: 10, zoomA: 1.04, zoomB: 1.14, tilt: 0.01 },
+          { panX: 0, panY: 14, zoomA: 1.12, zoomB: 1.04, tilt: -0.008 },
         ];
         const camCurr = camModes[sceneIdx % camModes.length];
         const camPrev = camModes[Math.max(0, sceneIdx - 1) % camModes.length];
         const smoothMove = easeInOutCubic(sceneProgress);
 
         const currZoom =
-          camCurr.zoomA +
-          (camCurr.zoomB - camCurr.zoomA) * smoothMove +
-          punch * (cfg.mood === 'calm' ? 0.02 : 0.08) +
-          dropImpact * 0.1;
-        const shakeAmt = cfg.mood === 'calm' ? 0 : punch * cfg.shakeStrength + dropImpact * 14;
+          currImg instanceof HTMLVideoElement
+            ? 1.0 + punch * (cfg.mood === 'calm' ? 0.015 : 0.05) + dropImpact * 0.05
+            : camCurr.zoomA +
+              (camCurr.zoomB - camCurr.zoomA) * smoothMove +
+              punch * (cfg.mood === 'calm' ? 0.02 : 0.08) +
+              dropImpact * 0.1;
+        const shakeAmt = cfg.mood === 'calm' ? 0 : punch * (currImg instanceof HTMLVideoElement ? cfg.shakeStrength * 0.55 : cfg.shakeStrength) + dropImpact * 10;
         const shakeX = Math.sin(elapsed * 65) * shakeAmt;
         const shakeY = Math.cos(elapsed * 53) * shakeAmt;
-        const currX = camCurr.panX * (1 - smoothMove) + shakeX;
-        const currY = camCurr.panY * (1 - smoothMove) + shakeY;
-        const currRot = cfg.mood === 'calm' ? camCurr.tilt * 0.5 : camCurr.tilt + Math.sin(elapsed * 3) * 0.012 * punch;
+        const currX = (currImg instanceof HTMLVideoElement ? 0 : camCurr.panX * (1 - smoothMove)) + shakeX;
+        const currY = (currImg instanceof HTMLVideoElement ? 0 : camCurr.panY * (1 - smoothMove)) + shakeY;
+        const currRot =
+          currImg instanceof HTMLVideoElement
+            ? 0
+            : cfg.mood === 'calm'
+              ? camCurr.tilt * 0.5
+              : camCurr.tilt + Math.sin(elapsed * 3) * 0.012 * punch;
 
         ctx.fillStyle = '#09090b';
         ctx.fillRect(0, 0, W, H);
@@ -1236,9 +1503,8 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
             ? `contrast(1.06) saturate(1.1) brightness(${(brightnessBase + punch * 0.03).toFixed(2)})`
             : `contrast(${(1.14 + punch * 0.16).toFixed(2)}) saturate(${(1.16 + punch * 0.18).toFixed(2)}) brightness(${(brightnessBase + dropImpact * 0.28 + punch * 0.08).toFixed(2)})`;
 
-        // Smooth animated transitions between cuts!
-        const chosenTrans: Exclude<TransitionType, 'auto'> =
-          transition === 'auto' ? transModes[sceneIdx % transModes.length] : transition;
+        // Varied, non-repeating animated transitions between every clip/photo!
+        const chosenTrans: Exclude<TransitionType, 'auto'> = cutTransitionOrder[sceneIdx] ?? 'crosszoom';
 
         ctx.save();
         ctx.filter = activeFilter;
@@ -1264,9 +1530,19 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
           } else if (chosenTrans === 'whip') {
             const dir = sceneIdx % 2 === 0 ? 1 : -1;
             drawCoverImage(ctx, prevImg, W, H, camPrev.zoomB, -dir * transEased * W * 0.92, 0, 0, 1 - transEased * 0.5);
-            // Subtle motion ghost
             drawCoverImage(ctx, currImg, W, H, currZoom, dir * (1 - transEased) * W * 0.92 + dir * 24 * (1 - transEased), currY, 0, transEased * 0.35);
             drawCoverImage(ctx, currImg, W, H, currZoom, dir * (1 - transEased) * W * 0.92, currY, currRot, Math.min(1, transEased * 1.25));
+          } else if (chosenTrans === 'slideup') {
+            drawCoverImage(ctx, prevImg, W, H, camPrev.zoomB, 0, -transEased * H * 0.85, 0, 1 - transEased * 0.45);
+            drawCoverImage(ctx, currImg, W, H, currZoom, currX, (1 - transEased) * H * 0.9, currRot, 1);
+          } else if (chosenTrans === 'zoomout') {
+            drawCoverImage(ctx, prevImg, W, H, Math.max(0.7, 1.05 - transEased * 0.28), 0, 0, 0, 1 - transEased);
+            drawCoverImage(ctx, currImg, W, H, 1.48 - transEased * (1.48 - currZoom), currX, currY, currRot, transEased);
+          } else if (chosenTrans === 'spinzoom') {
+            drawCoverImage(ctx, prevImg, W, H, 1.0 + transEased * 0.35, 0, 0, transEased * 0.22, 1 - transEased);
+            drawCoverImage(ctx, currImg, W, H, currZoom + (1 - transEased) * 0.28, currX, currY, -(1 - transEased) * 0.22, transEased);
+          } else if (chosenTrans === 'flashcut') {
+            drawCoverImage(ctx, rawTrans < 0.3 ? prevImg : currImg, W, H, currZoom + (1 - transEased) * 0.14, currX, currY, currRot, 1);
           } else if (chosenTrans === 'iris') {
             drawCoverImage(ctx, prevImg, W, H, camPrev.zoomB, 0, 0, 0, 1);
             ctx.save();
@@ -1294,9 +1570,9 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
         }
         ctx.restore();
 
-        // Crisp CapCut shutter white flash on every cut for 'flash' template
-        if (frameMode === 'flash' && sceneIdx > 0 && rawTrans < 0.65) {
-          const flashAlpha = Math.max(0, (1 - rawTrans / 0.65) * 0.82);
+        // Crisp shutter flash on flashcut transition OR Flash Cut template
+        if ((frameMode === 'flash' || chosenTrans === 'flashcut') && sceneIdx > 0 && rawTrans < 0.65) {
+          const flashAlpha = Math.max(0, (1 - rawTrans / 0.65) * 0.8);
           ctx.save();
           ctx.fillStyle = `rgba(255,255,255,${flashAlpha.toFixed(2)})`;
           ctx.fillRect(0, 0, W, H);
@@ -1393,10 +1669,13 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
           ctx.restore();
         }
 
+        const outroWindow = Math.min(2.6, Math.max(1.4, effectiveDurationSec * 0.34));
+        const hookEnd = ctaText ? Math.max(1.1, effectiveDurationSec - outroWindow + 0.25) : effectiveDurationSec - 0.35;
+
         // Smooth eased Hook Title
-        if (elapsed >= 0.2 && elapsed < durationSec - 2.3 && hookText) {
-          const enterT = easeOutCubic(Math.min(1, (elapsed - 0.2) / 0.55));
-          const exitT = elapsed > durationSec - 2.9 ? Math.max(0, (durationSec - 2.3 - elapsed) / 0.6) : 1;
+        if (elapsed >= 0.2 && elapsed < hookEnd && hookText) {
+          const enterT = easeOutCubic(Math.min(1, (elapsed - 0.2) / 0.5));
+          const exitT = elapsed > hookEnd - 0.55 ? Math.max(0, (hookEnd - elapsed) / 0.55) : 1;
           ctx.save();
           ctx.globalAlpha = enterT * exitT;
           const titleY = H * 0.76 + (1 - enterT) * 32;
@@ -1423,8 +1702,8 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
         }
 
         // Outro CTA
-        if (ctaText && elapsed >= durationSec - 2.6) {
-          const outroT = easeOutCubic(Math.min(1, (elapsed - (durationSec - 2.6)) / 0.45));
+        if (ctaText && elapsed >= effectiveDurationSec - outroWindow) {
+          const outroT = easeOutCubic(Math.min(1, (elapsed - (effectiveDurationSec - outroWindow)) / 0.45));
           ctx.save();
           ctx.globalAlpha = outroT;
           ctx.translate(W / 2, H * 0.75 + (1 - outroT) * 26);
@@ -1463,18 +1742,18 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
         }
         ctx.restore();
 
-        const progress = Math.min(1, elapsed / durationSec);
+        const progress = Math.min(1, elapsed / effectiveDurationSec);
         ctx.fillStyle = 'rgba(255,255,255,0.2)';
         ctx.fillRect(0, H - 8, W, 8);
         ctx.fillStyle = cfg.accent;
         ctx.fillRect(0, H - 8, W * progress, 8);
 
         // Gentle fade in & fade out
-        if (elapsed < 0.45) {
-          ctx.fillStyle = `rgba(0,0,0,${(1 - easeOutCubic(elapsed / 0.45)).toFixed(2)})`;
+        if (elapsed < 0.4) {
+          ctx.fillStyle = `rgba(0,0,0,${(1 - easeOutCubic(elapsed / 0.4)).toFixed(2)})`;
           ctx.fillRect(0, 0, W, H);
-        } else if (elapsed > durationSec - 0.55) {
-          ctx.fillStyle = `rgba(0,0,0,${easeInOutCubic((elapsed - (durationSec - 0.55)) / 0.55).toFixed(2)})`;
+        } else if (elapsed > effectiveDurationSec - 0.5) {
+          ctx.fillStyle = `rgba(0,0,0,${easeInOutCubic((elapsed - (effectiveDurationSec - 0.5)) / 0.5).toFixed(2)})`;
           ctx.fillRect(0, 0, W, H);
         }
 
@@ -1499,7 +1778,7 @@ export async function generatePhonkEditVideo(options: PhonkVideoOptions): Promis
     url,
     mimeType: blob.type || mimeType.split(';')[0] || 'video/webm',
     extension,
-    durationSec,
+    durationSec: Math.round(effectiveDurationSec * 10) / 10,
     sizeBytes: blob.size,
   };
 }
