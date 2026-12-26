@@ -5539,6 +5539,348 @@ async function startServer() {
     }
   });
 
+  const isAllowedCapCutHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase();
+    return h === 'capcut.com' || h.endsWith('.capcut.com');
+  };
+
+  const isAllowedCapCutCdnHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase();
+    return (
+      isAllowedCapCutHost(h) ||
+      h.endsWith('.capcutcdn.com') ||
+      h.endsWith('.capcutstatic.com') ||
+      h.endsWith('.byteoversea.com') ||
+      h.endsWith('.ibytedtos.com') ||
+      h.endsWith('.byteimg.com') ||
+      h.endsWith('.tiktokcdn.com') ||
+      h.endsWith('.tiktokcdn-eu.com') ||
+      h.endsWith('.tiktokcdn-us.com') ||
+      h.endsWith('.pstatp.com') ||
+      h.endsWith('.akamaized.net')
+    );
+  };
+
+  const safeFetchCapCut = async (
+    rawUrl: string,
+    allowHost: (h: string) => boolean,
+    maxBytes: number,
+    timeoutMs: number
+  ): Promise<{ buffer: Buffer; contentType: string; finalUrl: string }> => {
+    let current = rawUrl;
+    for (let hop = 0; hop < 5; hop++) {
+      const parsed = new URL(current);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('Noto‘g‘ri havola protokoli.');
+      }
+      if (!allowHost(parsed.hostname)) {
+        throw new Error('Faqat rasmiy CapCut havolalari ruxsat etiladi.');
+      }
+      parsed.protocol = 'https:';
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      let resp: globalThis.Response;
+      try {
+        resp = await fetch(parsed.toString(), {
+          redirect: 'manual',
+          signal: ctrl.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml,video/mp4,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9,ru;q=0.8',
+          },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get('location');
+        if (!loc) throw new Error('CapCut redirect manzili topilmadi.');
+        current = new URL(loc, parsed.toString()).toString();
+        continue;
+      }
+
+      if (!resp.ok) {
+        throw new Error(`CapCut HTTP ${resp.status}`);
+      }
+
+      const contentType = resp.headers.get('content-type') || 'application/octet-stream';
+      const lenHeader = Number(resp.headers.get('content-length') || '0');
+      if (lenHeader > maxBytes) {
+        throw new Error('Fayl hajmi limitdan katta.');
+      }
+
+      const reader = resp.body?.getReader();
+      if (!reader) {
+        const arr = await resp.arrayBuffer();
+        if (arr.byteLength > maxBytes) throw new Error('Fayl hajmi limitdan katta.');
+        return { buffer: Buffer.from(arr), contentType, finalUrl: parsed.toString() };
+      }
+
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new Error('Fayl hajmi limitdan katta.');
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+      return { buffer: Buffer.concat(chunks), contentType, finalUrl: parsed.toString() };
+    }
+    throw new Error('Redirectlar soni oshib ketdi.');
+  };
+
+  const matchCapCutStyleProfile = (text: string) => {
+    const low = text.toLowerCase();
+    if (/brazil|baile|funk/.test(low)) {
+      return {
+        suggestedStyle: 'brazil_phonk',
+        suggestedTemplateId: 'velocity_beat',
+        suggestedTransition: 'auto',
+      };
+    }
+    if (/bounce|phonk|drift|sigma|car|edit|hard|bass/.test(low)) {
+      return {
+        suggestedStyle: /hard|metal|extreme/.test(low) ? 'hard' : 'drift',
+        suggestedTemplateId: /flash|shake/.test(low) ? 'flash_cut' : 'velocity_beat',
+        suggestedTransition: 'auto',
+      };
+    }
+    if (/flash|strob|shutter|freeze/.test(low)) {
+      return {
+        suggestedStyle: 'hard',
+        suggestedTemplateId: 'flash_cut',
+        suggestedTransition: 'flashcut',
+      };
+    }
+    if (/slow|reverb|dream|sad|emotional|aesthetic|night|rain/.test(low)) {
+      return {
+        suggestedStyle: 'slowed',
+        suggestedTemplateId: 'slowmo_dream',
+        suggestedTransition: 'dissolve',
+      };
+    }
+    if (/polaroid|photo|memory|story|cute|birthday|love|wedding/.test(low)) {
+      return {
+        suggestedStyle: 'acoustic_soft',
+        suggestedTemplateId: 'polaroid_story',
+        suggestedTransition: 'dissolve',
+      };
+    }
+    if (/vintage|retro|35mm|film|vhs|90s|80s|synth/.test(low)) {
+      return {
+        suggestedStyle: /synth|80s|cyber/.test(low) ? 'retro_wave' : 'cinematic',
+        suggestedTemplateId: 'film_vintage',
+        suggestedTransition: 'crosszoom',
+      };
+    }
+    if (/luxury|gold|vip|watch|perfume|rich|fashion|model/.test(low)) {
+      return {
+        suggestedStyle: 'cinematic',
+        suggestedTemplateId: 'luxury_gold',
+        suggestedTransition: 'dissolve',
+      };
+    }
+    if (/food|cake|bakery|coffee|dessert|recipe|tort|pishiriq|taom/.test(low)) {
+      return {
+        suggestedStyle: 'acoustic_soft',
+        suggestedTemplateId: 'bakery_warm',
+        suggestedTransition: 'iris',
+      };
+    }
+    if (/split|collage|grid|triple|multi/.test(low)) {
+      return {
+        suggestedStyle: 'tiktok_viral',
+        suggestedTemplateId: 'split_collage',
+        suggestedTransition: 'whip',
+      };
+    }
+    if (/neon|cyber|dj|club|house|party|rave/.test(low)) {
+      return {
+        suggestedStyle: /deep|house/.test(low) ? 'deep_house' : 'dj',
+        suggestedTemplateId: 'neon_cyber',
+        suggestedTransition: 'auto',
+      };
+    }
+    if (/ozon|wildberries|wb|promo|sale|shop|discount|market|product/.test(low)) {
+      return {
+        suggestedStyle: 'ozon_trend',
+        suggestedTemplateId: 'minimal_reels',
+        suggestedTransition: 'auto',
+      };
+    }
+    return {
+      suggestedStyle: 'tiktok_viral',
+      suggestedTemplateId: 'velocity_beat',
+      suggestedTransition: 'auto',
+    };
+  };
+
+  const decodeHtmlEntities = (s: string): string =>
+    s
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/\\u002F/gi, '/')
+      .replace(/\\u0026/gi, '&');
+
+  app.post('/api/studio/capcut-template-info', async (req: Request, res: Response) => {
+    const rawUrl = String(req.body?.url || '').trim();
+    const fallbackTitle = String(req.body?.title || '').trim();
+    if (!rawUrl) {
+      res.status(400).json({ error: 'CapCut havolasi kiritilmadi.' });
+      return;
+    }
+
+    let normalizedUrl = rawUrl;
+    if (!/^https?:\/\//i.test(normalizedUrl)) normalizedUrl = `https://${normalizedUrl}`;
+    try {
+      const p = new URL(normalizedUrl);
+      if (!isAllowedCapCutHost(p.hostname)) {
+        res.status(400).json({ error: 'Faqat rasmiy capcut.com havolasi qabul qilinadi.' });
+        return;
+      }
+      p.protocol = 'https:';
+      normalizedUrl = p.toString();
+    } catch {
+      res.status(400).json({ error: 'CapCut havolasi noto‘g‘ri.' });
+      return;
+    }
+
+    let title = fallbackTitle || 'CapCut Template';
+    let description = '';
+    let previewVideoUrl: string | null = null;
+    let previewImageUrl: string | null = null;
+    let durationSec = 15;
+    let source: 'capcut-page' | 'title-match' = 'title-match';
+
+    try {
+      const fetched = await safeFetchCapCut(normalizedUrl, isAllowedCapCutHost, 2 * 1024 * 1024, 8000);
+      const html = fetched.buffer.toString('utf8');
+      source = 'capcut-page';
+
+      const pickMeta = (prop: string): string => {
+        const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, 'i');
+        const re2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, 'i');
+        const m = html.match(re1) || html.match(re2);
+        return m ? decodeHtmlEntities(m[1]).trim() : '';
+      };
+
+      const ogTitle = pickMeta('og:title') || pickMeta('twitter:title');
+      if (ogTitle) {
+        const clean = ogTitle
+          .replace(/\s*[-|•]\s*CapCut.*$/i, '')
+          .replace(/^CapCut\s*[-|•]\s*/i, '')
+          .trim();
+        if (clean) title = clean;
+      }
+      description = pickMeta('og:description') || pickMeta('description') || '';
+      const ogImg = pickMeta('og:image');
+      if (ogImg && /^https:\/\//i.test(ogImg)) previewImageUrl = ogImg;
+
+      const ogVideo =
+        pickMeta('og:video:secure_url') || pickMeta('og:video:url') || pickMeta('og:video');
+      const jsonVideoMatch = html.match(/"video_url"\s*:\s*"(https?:\\?\/\\?\/[^"]+)"/i) ||
+        html.match(/"playUrl"\s*:\s*"(https?:\\?\/\\?\/[^"]+)"/i);
+      const rawVid = ogVideo || (jsonVideoMatch ? decodeHtmlEntities(jsonVideoMatch[1]) : '');
+      if (rawVid) {
+        try {
+          const vp = new URL(rawVid);
+          if (isAllowedCapCutCdnHost(vp.hostname)) {
+            vp.protocol = 'https:';
+            previewVideoUrl = vp.toString();
+          }
+        } catch {
+          previewVideoUrl = null;
+        }
+      }
+
+      const durJson = html.match(/"duration"\s*:\s*(\d{3,6})/);
+      if (durJson) {
+        const val = Number(durJson[1]);
+        const sec = val > 1000 ? Math.round(val / 1000) : Math.round(val);
+        if (sec >= 5 && sec <= 120) {
+          durationSec = Math.max(15, Math.min(60, sec));
+        }
+      } else {
+        const durText = `${title} ${description}`.match(/(\d{1,2})\s*(?:s|sec|soniya)\b/i);
+        if (durText) {
+          const s = Number(durText[1]);
+          if (s >= 5 && s <= 60) durationSec = Math.max(15, Math.min(60, s));
+        }
+      }
+    } catch {
+      // CapCut may block automated requests — gracefully fall back to title/URL style matching
+    }
+
+    const combinedText = `${fallbackTitle} ${title} ${description} ${normalizedUrl}`;
+    const matched = matchCapCutStyleProfile(combinedText);
+    const cleanedHook = (fallbackTitle || title)
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/\b\d+(?:\.\d+)?[kKmM]\d*\b/g, '')
+      .replace(/\b(capcut|template|shablon|trend|viral)\b/gi, '')
+      .replace(/[^\p{L}\p{N}\s!'-]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .split(' ')
+      .slice(0, 3)
+      .join(' ')
+      .toUpperCase();
+
+    res.json({
+      ok: true,
+      url: normalizedUrl,
+      title: fallbackTitle || title,
+      description,
+      durationSec,
+      suggestedStyle: matched.suggestedStyle,
+      suggestedTemplateId: matched.suggestedTemplateId,
+      suggestedTransition: matched.suggestedTransition,
+      hookTitle: cleanedHook || undefined,
+      previewImageUrl,
+      previewVideoUrl,
+      source,
+    });
+  });
+
+  app.post('/api/studio/capcut-template-video', async (req: Request, res: Response) => {
+    const rawVideoUrl = String(req.body?.videoUrl || '').trim();
+    if (!rawVideoUrl) {
+      res.status(400).json({ error: 'Video havolasi berilmagan.' });
+      return;
+    }
+    try {
+      const parsed = new URL(rawVideoUrl);
+      if (!isAllowedCapCutCdnHost(parsed.hostname)) {
+        res.status(400).json({ error: 'Ruxsat etilmagan video manzili.' });
+        return;
+      }
+      const fetched = await safeFetchCapCut(
+        parsed.toString(),
+        isAllowedCapCutCdnHost,
+        18 * 1024 * 1024,
+        12000
+      );
+      res.setHeader('Content-Type', fetched.contentType.includes('video') ? fetched.contentType : 'video/mp4');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(fetched.buffer);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'CapCut namuna videosini yuklab bo‘lmadi.',
+      });
+    }
+  });
+
   app.post('/api/studio/assistant', async (req: Request, res: Response) => {
     const { message = '', language = 'uz', history = [] } = req.body ?? {};
     if (!String(message).trim()) {

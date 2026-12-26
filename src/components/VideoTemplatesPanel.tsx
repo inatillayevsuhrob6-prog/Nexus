@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Clapperboard, ExternalLink, Link2, Play, Plus, Trash2 } from 'lucide-react';
+import { Check, Clapperboard, ExternalLink, Link2, Loader2, Play, Plus, Trash2 } from 'lucide-react';
 import {
   buildCapCutTemplatesUrl,
   CAPCUT_OFFICIAL_URLS,
@@ -12,7 +12,7 @@ import {
 } from '../lib/videoTemplates';
 import { getPhonkStyleMeta } from '../lib/phonkVideoGenerator';
 
-interface SavedCapCutLink {
+export interface SavedCapCutLink {
   id: string;
   title: string;
   url: string;
@@ -46,9 +46,11 @@ interface VideoTemplatesPanelProps {
   previewPhoto?: string | null;
   hasPhotos: boolean;
   rendering: boolean;
+  loadingCapCutId?: string | null;
   onSelectTemplate: (tpl: VideoTemplate) => void;
   onClearTemplate: () => void;
   onQuickGenerate: (tpl: VideoTemplate) => void;
+  onUseSavedCapCut?: (item: SavedCapCutLink) => void;
 }
 
 const MiniFrameArt: React.FC<{ tpl: VideoTemplate; previewPhoto?: string | null }> = ({
@@ -203,9 +205,11 @@ export const VideoTemplatesPanel: React.FC<VideoTemplatesPanelProps> = ({
   previewPhoto,
   hasPhotos,
   rendering,
+  loadingCapCutId,
   onSelectTemplate,
   onClearTemplate,
   onQuickGenerate,
+  onUseSavedCapCut,
 }) => {
   const [category, setCategory] = useState<TemplateCategory>('all');
   const [savedLinks, setSavedLinks] = useState<SavedCapCutLink[]>(() => loadSavedCapCutLinks());
@@ -327,40 +331,60 @@ export const VideoTemplatesPanel: React.FC<VideoTemplatesPanelProps> = ({
 
         {savedLinks.length > 0 && (
           <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800">
-            {savedLinks.map((item) => (
-              <div
-                key={item.id}
-                className="inline-flex items-center gap-1 pl-2 pr-1 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px]"
-              >
-                <Link2 className="w-3 h-3 text-cyan-400 shrink-0" />
-                <a
-                  href={item.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-white hover:text-cyan-300 font-medium truncate max-w-[160px]"
-                  title={item.url}
+            {savedLinks.map((item) => {
+              const isBusy = loadingCapCutId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className="inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px]"
                 >
-                  {item.title}
-                </a>
-                <a
-                  href={item.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="p-0.5 text-cyan-300 hover:text-white"
-                  aria-label="CapCut’da ochish"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setSavedLinks((prev) => prev.filter((l) => l.id !== item.id))}
-                  className="p-0.5 text-slate-400 hover:text-rose-400"
-                  aria-label="O‘chirish"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-            ))}
+                  <Link2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-white hover:text-cyan-300 font-medium truncate max-w-[170px]"
+                    title={item.url}
+                  >
+                    {item.title}
+                  </a>
+                  {onUseSavedCapCut && (
+                    <button
+                      type="button"
+                      disabled={rendering || Boolean(loadingCapCutId)}
+                      onClick={() => onUseSavedCapCut(item)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-[10px] disabled:opacity-50 whitespace-nowrap"
+                      title="Shu shablon uslubida video yaratish"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                      ) : (
+                        <Play className="w-2.5 h-2.5" />
+                      )}
+                      <span>{isBusy ? 'Yuklanmoqda...' : 'Video qilish'}</span>
+                    </button>
+                  )}
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-0.5 text-cyan-300 hover:text-white"
+                    aria-label="CapCut’da ochish"
+                    title="CapCut’da ochish"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setSavedLinks((prev) => prev.filter((l) => l.id !== item.id))}
+                    className="p-0.5 text-slate-400 hover:text-rose-400"
+                    aria-label="O‘chirish"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

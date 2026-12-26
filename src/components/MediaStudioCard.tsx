@@ -27,7 +27,7 @@ import {
   type TransitionType,
 } from '../lib/phonkVideoGenerator';
 import { getVideoTemplate, type VideoTemplate, type VideoTemplateId } from '../lib/videoTemplates';
-import { VideoTemplatesPanel } from './VideoTemplatesPanel';
+import { VideoTemplatesPanel, type SavedCapCutLink } from './VideoTemplatesPanel';
 
 interface MediaItem {
   id: string;
@@ -235,6 +235,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
 
   // Render state
   const [rendering, setRendering] = useState<boolean>(false);
+  const [loadingCapCutId, setLoadingCapCutId] = useState<string | null>(null);
   const [renderPct, setRenderPct] = useState<number>(0);
   const [renderStage, setRenderStage] = useState<string>('');
   const [videoResult, setVideoResult] = useState<PhonkVideoResult | null>(null);
@@ -507,7 +508,19 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     }
   };
 
-  const handleGenerateVideo = async (overrideTpl?: VideoTemplate) => {
+  interface GenerateOverrides {
+    style?: PhonkStyle;
+    transition?: TransitionType;
+    durationSec?: number;
+    templateId?: VideoTemplateId | null;
+    hookTitle?: string;
+    ctaLine?: string;
+    referenceTemplate?: ReferenceVideoTemplate | null;
+    useRefAudioOverride?: boolean;
+    labelOverride?: string;
+  }
+
+  const handleGenerateVideo = async (overrideTpl?: VideoTemplate, customOverrides?: GenerateOverrides) => {
     if (!guardOwner()) return;
     if (mediaItems.length === 0) {
       setStatusError('Video yaratish uchun avval kamida 1 ta rasm yoki qisqa video yuklang.');
@@ -526,19 +539,31 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     setRenderPct(2);
     setRenderStage('Tayyorlanmoqda...');
 
-    const activeStyle = overrideTpl?.musicStyle ?? phonkStyle;
-    const activeTransition = overrideTpl?.transition ?? transitionType;
-    const activeDuration = overrideTpl ? Math.max(15, Math.min(60, overrideTpl.durationSec)) : durationSec;
-    const activeTemplateId = overrideTpl?.id ?? selectedTemplateId;
+    const activeStyle = customOverrides?.style ?? overrideTpl?.musicStyle ?? phonkStyle;
+    const activeTransition = customOverrides?.transition ?? overrideTpl?.transition ?? transitionType;
+    const activeDuration = Math.max(
+      15,
+      Math.min(60, customOverrides?.durationSec ?? (overrideTpl ? overrideTpl.durationSec : durationSec))
+    );
+    const activeTemplateId =
+      customOverrides?.templateId !== undefined
+        ? customOverrides.templateId
+        : (overrideTpl?.id ?? selectedTemplateId);
     const activeHook =
-      overrideTpl && !analysisSummary ? overrideTpl.defaultHook : hookTitle;
+      customOverrides?.hookTitle ??
+      (overrideTpl && !analysisSummary ? overrideTpl.defaultHook : hookTitle);
     const activeCta =
-      overrideTpl && !analysisSummary ? overrideTpl.defaultCta : ctaLine;
+      customOverrides?.ctaLine ??
+      (overrideTpl && !analysisSummary ? overrideTpl.defaultCta : ctaLine);
+    const activeRefTemplate =
+      customOverrides?.referenceTemplate !== undefined ? customOverrides.referenceTemplate : refTemplate;
+    const allowRefAudio =
+      customOverrides?.useRefAudioOverride !== undefined ? customOverrides.useRefAudioOverride : useRefAudio;
 
     const activeCustomAudio = audioBuffer
       ? { buffer: audioBuffer, startSec: audioStartSec }
-      : useRefAudio && refTemplate?.audioBuffer
-        ? { buffer: refTemplate.audioBuffer, startSec: 0 }
+      : allowRefAudio && activeRefTemplate?.audioBuffer
+        ? { buffer: activeRefTemplate.audioBuffer, startSec: 0 }
         : null;
 
     const mediaClips: MediaClipInput[] = mediaItems.map((m) => ({
@@ -562,7 +587,7 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         durationSec: activeDuration,
         templateId: activeTemplateId,
         customAudio: activeCustomAudio,
-        referenceTemplate: refTemplate,
+        referenceTemplate: activeRefTemplate,
         signal: controller.signal,
         onProgress: (pct, stage) => {
           setRenderPct(pct);
@@ -570,7 +595,9 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         },
       });
       setVideoResult(result);
-      const tplLabel = activeTemplateId ? getVideoTemplate(activeTemplateId)?.name : null;
+      const tplLabel =
+        customOverrides?.labelOverride ??
+        (activeTemplateId ? getVideoTemplate(activeTemplateId)?.name : null);
       const styleLabel = getPhonkStyleMeta(activeStyle).label;
       onAudit(
         `Video Edit (${tplLabel ? `${tplLabel}, ` : ''}${styleLabel}, ${activeTransition}, ${result.durationSec}s)`
@@ -583,6 +610,99 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     } finally {
       setRendering(false);
       abortRef.current = null;
+    }
+  };
+
+  const handleUseSavedCapCut = async (item: SavedCapCutLink) => {
+    if (!guardOwner()) return;
+    setLoadingCapCutId(item.id);
+    setStatusError(null);
+    setStatusOk(null);
+    try {
+      const infoRes = await authFetch('/api/studio/capcut-template-info', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: item.url, title: item.title }),
+      });
+      const info = (await infoRes.json()) as {
+        ok?: boolean;
+        title?: string;
+        durationSec?: number;
+        suggestedStyle?: PhonkStyle;
+        suggestedTemplateId?: VideoTemplateId;
+        suggestedTransition?: TransitionType;
+        hookTitle?: string;
+        previewVideoUrl?: string | null;
+        source?: 'capcut-page' | 'title-match';
+        error?: string;
+      };
+      if (!infoRes.ok) throw new Error(info.error || 'CapCut shablonini o‘qib bo‘lmadi.');
+
+      let extractedRef: ReferenceVideoTemplate | null = null;
+      if (info.previewVideoUrl) {
+        try {
+          const vidRes = await authFetch('/api/studio/capcut-template-video', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ videoUrl: info.previewVideoUrl }),
+          });
+          if (vidRes.ok) {
+            const vidBlob = await vidRes.blob();
+            if (vidBlob.size > 50_000) {
+              const file = new File([vidBlob], 'capcut_template.mp4', {
+                type: vidBlob.type || 'video/mp4',
+              });
+              extractedRef = await analyzeReferenceVideo(file);
+            }
+          }
+        } catch {
+          extractedRef = null;
+        }
+      }
+
+      const nextStyle: PhonkStyle = extractedRef?.suggestedStyle ?? info.suggestedStyle ?? 'drift';
+      const nextTplId: VideoTemplateId = info.suggestedTemplateId ?? 'velocity_beat';
+      const nextTrans: TransitionType = info.suggestedTransition ?? 'auto';
+      const nextDur = Math.max(
+        15,
+        Math.min(60, Math.round(extractedRef?.durationSec || info.durationSec || 15))
+      );
+      const nextHook = !analysisSummary && info.hookTitle ? info.hookTitle : hookTitle;
+
+      setPhonkStyle(nextStyle);
+      setSelectedTemplateId(nextTplId);
+      setTransitionType(nextTrans);
+      setDurationSec(nextDur);
+      if (nextHook !== hookTitle) setHookTitle(nextHook);
+      if (extractedRef) {
+        setRefTemplate(extractedRef);
+        setUseRefAudio(Boolean(extractedRef.audioBuffer));
+      }
+
+      if (mediaItems.length === 0) {
+        setStatusOk(
+          `"${item.title}" shabloni ulandi (${getPhonkStyleMeta(nextStyle).label}, ${nextDur}s` +
+            (extractedRef ? ', asl ritm & rang olindi!' : '') +
+            '). Endi yuqoridan rasm yoki qisqa video yuklab "Video yaratish" tugmasini bosing.'
+        );
+        return;
+      }
+
+      setLoadingCapCutId(null);
+      await handleGenerateVideo(undefined, {
+        style: nextStyle,
+        transition: nextTrans,
+        durationSec: nextDur,
+        templateId: nextTplId,
+        hookTitle: nextHook,
+        referenceTemplate: extractedRef ?? refTemplate,
+        useRefAudioOverride: extractedRef ? Boolean(extractedRef.audioBuffer) : useRefAudio,
+        labelOverride: `CapCut: ${item.title}`,
+      });
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'CapCut shablonini qo‘llashda xatolik.');
+    } finally {
+      setLoadingCapCutId(null);
     }
   };
 
@@ -846,12 +966,14 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
             previewPhoto={mediaItems[0]?.thumbUrl ?? null}
             hasPhotos={mediaItems.length > 0}
             rendering={rendering}
+            loadingCapCutId={loadingCapCutId}
             onSelectTemplate={handleSelectTemplate}
             onClearTemplate={() => setSelectedTemplateId(null)}
             onQuickGenerate={(tpl) => {
               handleSelectTemplate(tpl);
               void handleGenerateVideo(tpl);
             }}
+            onUseSavedCapCut={(item) => void handleUseSavedCapCut(item)}
           />
         )}
 
