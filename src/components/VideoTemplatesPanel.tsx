@@ -1,6 +1,9 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Clapperboard, Play } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, Clapperboard, ExternalLink, Link2, Play, Plus, Trash2 } from 'lucide-react';
 import {
+  buildCapCutTemplatesUrl,
+  CAPCUT_OFFICIAL_URLS,
+  normalizeSafeCapCutUrl,
   TEMPLATE_CATEGORIES,
   VIDEO_TEMPLATES,
   type TemplateCategory,
@@ -8,6 +11,35 @@ import {
   type VideoTemplateId,
 } from '../lib/videoTemplates';
 import { getPhonkStyleMeta } from '../lib/phonkVideoGenerator';
+
+interface SavedCapCutLink {
+  id: string;
+  title: string;
+  url: string;
+}
+
+const CAPCUT_SAVED_KEY = 'nexus_saved_capcut_templates_v1';
+
+function loadSavedCapCutLinks(): SavedCapCutLink[] {
+  try {
+    const raw = localStorage.getItem(CAPCUT_SAVED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SavedCapCutLink =>
+          item &&
+          typeof item.id === 'string' &&
+          typeof item.title === 'string' &&
+          typeof item.url === 'string' &&
+          Boolean(normalizeSafeCapCutUrl(item.url))
+      )
+      .slice(0, 20);
+  } catch {
+    return [];
+  }
+}
 
 interface VideoTemplatesPanelProps {
   selectedTemplateId: VideoTemplateId | null;
@@ -176,6 +208,35 @@ export const VideoTemplatesPanel: React.FC<VideoTemplatesPanelProps> = ({
   onQuickGenerate,
 }) => {
   const [category, setCategory] = useState<TemplateCategory>('all');
+  const [savedLinks, setSavedLinks] = useState<SavedCapCutLink[]>(() => loadSavedCapCutLinks());
+  const [newCapCutUrl, setNewCapCutUrl] = useState<string>('');
+  const [newCapCutTitle, setNewCapCutTitle] = useState<string>('');
+  const [capCutError, setCapCutError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CAPCUT_SAVED_KEY, JSON.stringify(savedLinks));
+    } catch {
+      // ignore quota errors
+    }
+  }, [savedLinks]);
+
+  const handleAddCapCutLink = (e: React.FormEvent) => {
+    e.preventDefault();
+    setCapCutError(null);
+    const safeUrl = normalizeSafeCapCutUrl(newCapCutUrl);
+    if (!safeUrl) {
+      setCapCutError('Faqat rasmiy capcut.com havolasini kiriting (masalan: https://www.capcut.com/template-detail/...).');
+      return;
+    }
+    const label = newCapCutTitle.trim() || 'CapCut shabloni';
+    setSavedLinks((prev) => [
+      { id: `cc-${Date.now()}`, title: label, url: safeUrl },
+      ...prev.filter((item) => item.url !== safeUrl),
+    ].slice(0, 20));
+    setNewCapCutUrl('');
+    setNewCapCutTitle('');
+  };
 
   const filtered = useMemo(() => {
     if (category === 'all') return VIDEO_TEMPLATES;
@@ -189,6 +250,121 @@ export const VideoTemplatesPanel: React.FC<VideoTemplatesPanelProps> = ({
 
   return (
     <div className="space-y-3">
+      {/* Official CapCut Direct Integration Bar */}
+      <div className="p-2.5 sm:p-3 rounded-lg bg-slate-900 dark:bg-black text-white border border-slate-700/80 space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold flex items-center gap-1.5">
+              <Clapperboard className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span>CapCut (Rasmiy ulanish)</span>
+            </div>
+            <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">
+              Shablonlarni to‘g‘ridan-to‘g‘ri haqiqiy CapCut ilovasi yoki saytida oching. (CapCut sayt ichiga to‘liq joylash API bermaydi.)
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <a
+              href={CAPCUT_OFFICIAL_URLS.templates}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-md bg-white text-slate-900 hover:bg-slate-200 transition-colors whitespace-nowrap"
+            >
+              <span>CapCut Shablonlar</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <a
+              href={CAPCUT_OFFICIAL_URLS.editor}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md bg-slate-800 text-white border border-slate-700 hover:bg-slate-700 transition-colors whitespace-nowrap"
+            >
+              <span>Online Editor</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <a
+              href={CAPCUT_OFFICIAL_URLS.explore}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md bg-slate-800 text-cyan-300 border border-slate-700 hover:bg-slate-700 transition-colors whitespace-nowrap"
+            >
+              <span>Trendlar</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+
+        {/* Save & open user's own real CapCut template link */}
+        <form onSubmit={handleAddCapCutLink} className="grid grid-cols-1 sm:grid-cols-[1fr_160px_auto] gap-1.5">
+          <input
+            type="text"
+            value={newCapCutUrl}
+            onChange={(e) => {
+              setNewCapCutUrl(e.target.value);
+              if (capCutError) setCapCutError(null);
+            }}
+            placeholder="CapCut shablon havolasini qo‘ying (https://www.capcut.com/...)"
+            className="w-full px-2.5 py-1.5 text-[11px] rounded-md bg-slate-800 border border-slate-700 text-white placeholder:text-slate-400 focus:outline-none focus:border-cyan-400"
+          />
+          <input
+            type="text"
+            value={newCapCutTitle}
+            onChange={(e) => setNewCapCutTitle(e.target.value)}
+            placeholder="Nomi (ixtiyoriy)"
+            className="w-full px-2.5 py-1.5 text-[11px] rounded-md bg-slate-800 border border-slate-700 text-white placeholder:text-slate-400 focus:outline-none focus:border-cyan-400"
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-[11px] font-semibold rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Saqlash</span>
+          </button>
+        </form>
+
+        {capCutError && (
+          <p className="text-[11px] text-rose-300">{capCutError}</p>
+        )}
+
+        {savedLinks.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800">
+            {savedLinks.map((item) => (
+              <div
+                key={item.id}
+                className="inline-flex items-center gap-1 pl-2 pr-1 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px]"
+              >
+                <Link2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                <a
+                  href={item.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-white hover:text-cyan-300 font-medium truncate max-w-[160px]"
+                  title={item.url}
+                >
+                  {item.title}
+                </a>
+                <a
+                  href={item.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-0.5 text-cyan-300 hover:text-white"
+                  aria-label="CapCut’da ochish"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setSavedLinks((prev) => prev.filter((l) => l.id !== item.id))}
+                  className="p-0.5 text-slate-400 hover:text-rose-400"
+                  aria-label="O‘chirish"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Category filter row */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {TEMPLATE_CATEGORIES.map((cat) => {
@@ -278,7 +454,16 @@ export const VideoTemplatesPanel: React.FC<VideoTemplatesPanelProps> = ({
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <a
+              href={buildCapCutTemplatesUrl(activeTemplate.capcutQuery)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <span>CapCut’da ochish</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
             <button
               type="button"
               onClick={onClearTemplate}
@@ -293,7 +478,7 @@ export const VideoTemplatesPanel: React.FC<VideoTemplatesPanelProps> = ({
               className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold bg-purple-600 hover:bg-purple-700 text-white rounded-md disabled:opacity-50 whitespace-nowrap"
             >
               <Play className="w-3 h-3" />
-              <span>Shablon bilan yaratish</span>
+              <span>Shu yerda yaratish</span>
             </button>
           </div>
         </div>

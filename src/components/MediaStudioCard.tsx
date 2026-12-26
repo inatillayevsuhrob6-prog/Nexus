@@ -204,8 +204,8 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   const [statusOk, setStatusOk] = useState<string | null>(null);
 
   // Studio mode & CapCut-style template selection
-  const [studioTab, setStudioTab] = useState<'templates' | 'manual'>('manual');
-  const [selectedTemplateId, setSelectedTemplateId] = useState<VideoTemplateId | null>(null);
+  const [studioTab, setStudioTab] = useState<'templates' | 'manual'>('templates');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<VideoTemplateId | null>('velocity_beat');
 
   // Music & transition settings
   const [phonkStyle, setPhonkStyle] = useState<PhonkStyle>('ozon_trend');
