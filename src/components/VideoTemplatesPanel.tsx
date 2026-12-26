@@ -497,7 +497,7 @@ export const VideoTemplatesPanel: React.FC<VideoTemplatesPanelProps> = ({
             </button>
             <button
               type="button"
-              disabled={!hasPhotos || rendering}
+              disabled={rendering}
               onClick={() => onQuickGenerate(activeTemplate)}
               className="inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-semibold bg-purple-600 hover:bg-purple-700 text-white rounded-md disabled:opacity-50 whitespace-nowrap"
             >

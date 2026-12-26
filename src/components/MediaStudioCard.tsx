@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   Download,
   Film,
   Loader2,
@@ -242,6 +243,22 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
   const [publishingVideo, setPublishingVideo] = useState<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  // CapCut-style "select photos/videos for this template" modal state
+  interface PendingTemplatePicker {
+    label: string;
+    subtitle: string;
+    style: PhonkStyle;
+    transition: TransitionType;
+    durationSec: number;
+    templateId: VideoTemplateId | null;
+    hookTitle?: string;
+    referenceTemplate?: ReferenceVideoTemplate | null;
+    useRefAudioOverride?: boolean;
+  }
+  const [pendingPicker, setPendingPicker] = useState<PendingTemplatePicker | null>(null);
+  const [pickerSelectedIds, setPickerSelectedIds] = useState<string[]>([]);
+  const modalFileInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
@@ -272,22 +289,22 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     setPreviewPlaying(false);
   };
 
-  const handleFilesSelected = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+  const handleFilesSelected = async (fileList: FileList | null): Promise<MediaItem[]> => {
+    if (!fileList || fileList.length === 0) return [];
     setStatusError(null);
     setStatusOk(null);
     try {
       const remaining = Math.max(0, MAX_MEDIA_ITEMS - mediaItems.length);
       if (remaining === 0) {
         setStatusError(`Maksimal ${MAX_MEDIA_ITEMS} ta rasm yoki video yuklash mumkin.`);
-        return;
+        return [];
       }
       const picked = Array.from(fileList)
         .filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
         .slice(0, remaining);
       if (picked.length === 0) {
         setStatusError('Rasm (JPG, PNG, WEBP) yoki qisqa video (MP4, WebM, MOV) yuklang.');
-        return;
+        return [];
       }
 
       const added: MediaItem[] = [];
@@ -328,10 +345,13 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
           `${addedVideos.length} ta video qo‘shildi (${secs}s). Montajda har bir video kesilmasdan TO‘LIQ ko‘rsatiladi!`
         );
       }
+      return added;
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Fayl yuklashda xatolik.');
+      return [];
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
+      if (modalFileInputRef.current) modalFileInputRef.current.value = '';
     }
   };
 
@@ -518,11 +538,13 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
     referenceTemplate?: ReferenceVideoTemplate | null;
     useRefAudioOverride?: boolean;
     labelOverride?: string;
+    itemsOverride?: MediaItem[];
   }
 
   const handleGenerateVideo = async (overrideTpl?: VideoTemplate, customOverrides?: GenerateOverrides) => {
     if (!guardOwner()) return;
-    if (mediaItems.length === 0) {
+    const sourceItems = customOverrides?.itemsOverride ?? mediaItems;
+    if (sourceItems.length === 0) {
       setStatusError('Video yaratish uchun avval kamida 1 ta rasm yoki qisqa video yuklang.');
       return;
     }
@@ -566,17 +588,18 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         ? { buffer: activeRefTemplate.audioBuffer, startSec: 0 }
         : null;
 
-    const mediaClips: MediaClipInput[] = mediaItems.map((m) => ({
+    const mediaClips: MediaClipInput[] = sourceItems.map((m) => ({
       kind: m.kind,
       src: m.src,
       durationSec: m.durationSec,
       audioBuffer: m.audioBuffer ?? null,
       name: m.name,
     }));
+    const sourceImages = sourceItems.filter((m) => m.kind === 'image').map((m) => m.src);
 
     try {
       const result = await generatePhonkEditVideo({
-        images: photos,
+        images: sourceImages,
         mediaClips,
         keepClipAudio,
         hookTitle: activeHook,
@@ -611,6 +634,47 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       setRendering(false);
       abortRef.current = null;
     }
+  };
+
+  const openTemplatePicker = (cfg: PendingTemplatePicker) => {
+    setPendingPicker(cfg);
+    // Pre-select existing items so user can either keep/reorder/uncheck or upload new ones
+    setPickerSelectedIds(mediaItems.map((m) => m.id));
+  };
+
+  const handleTogglePickerItem = (id: string) => {
+    setPickerSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handlePickerUploadFiles = async (files: FileList | null) => {
+    const added = await handleFilesSelected(files);
+    if (added.length > 0) {
+      setPickerSelectedIds((prev) => [...prev, ...added.map((a) => a.id)]);
+    }
+  };
+
+  const handleConfirmTemplatePicker = async () => {
+    if (!pendingPicker) return;
+    const chosen = pickerSelectedIds
+      .map((id) => mediaItems.find((m) => m.id === id))
+      .filter((m): m is MediaItem => Boolean(m));
+    if (chosen.length === 0) return;
+
+    const cfg = pendingPicker;
+    setPendingPicker(null);
+    await handleGenerateVideo(undefined, {
+      style: cfg.style,
+      transition: cfg.transition,
+      durationSec: cfg.durationSec,
+      templateId: cfg.templateId,
+      hookTitle: cfg.hookTitle,
+      referenceTemplate: cfg.referenceTemplate,
+      useRefAudioOverride: cfg.useRefAudioOverride,
+      labelOverride: cfg.label,
+      itemsOverride: chosen,
+    });
   };
 
   const handleUseSavedCapCut = async (item: SavedCapCutLink) => {
@@ -679,17 +743,11 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         setUseRefAudio(Boolean(extractedRef.audioBuffer));
       }
 
-      if (mediaItems.length === 0) {
-        setStatusOk(
-          `"${item.title}" shabloni ulandi (${getPhonkStyleMeta(nextStyle).label}, ${nextDur}s` +
-            (extractedRef ? ', asl ritm & rang olindi!' : '') +
-            '). Endi yuqoridan rasm yoki qisqa video yuklab "Video yaratish" tugmasini bosing.'
-        );
-        return;
-      }
-
-      setLoadingCapCutId(null);
-      await handleGenerateVideo(undefined, {
+      openTemplatePicker({
+        label: `CapCut: ${item.title}`,
+        subtitle:
+          `${getPhonkStyleMeta(nextStyle).label} · ${nextDur}s` +
+          (extractedRef ? ' · asl ritm & rang olindi' : ''),
         style: nextStyle,
         transition: nextTrans,
         durationSec: nextDur,
@@ -697,7 +755,6 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
         hookTitle: nextHook,
         referenceTemplate: extractedRef ?? refTemplate,
         useRefAudioOverride: extractedRef ? Boolean(extractedRef.audioBuffer) : useRefAudio,
-        labelOverride: `CapCut: ${item.title}`,
       });
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'CapCut shablonini qo‘llashda xatolik.');
@@ -971,7 +1028,15 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
             onClearTemplate={() => setSelectedTemplateId(null)}
             onQuickGenerate={(tpl) => {
               handleSelectTemplate(tpl);
-              void handleGenerateVideo(tpl);
+              openTemplatePicker({
+                label: tpl.name,
+                subtitle: `${getPhonkStyleMeta(tpl.musicStyle).label} · ${Math.max(15, Math.min(60, tpl.durationSec))}s`,
+                style: tpl.musicStyle,
+                transition: tpl.transition,
+                durationSec: Math.max(15, Math.min(60, tpl.durationSec)),
+                templateId: tpl.id,
+                hookTitle: !analysisSummary ? tpl.defaultHook : hookTitle,
+              });
             }}
             onUseSavedCapCut={(item) => void handleUseSavedCapCut(item)}
           />
@@ -1303,6 +1368,165 @@ export const MediaStudioCard: React.FC<MediaStudioCardProps> = ({
       {statusError && (
         <div className="p-2.5 rounded-md bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 break-words">
           {statusError}
+        </div>
+      )}
+
+      {/* CapCut-style "Select Photos / Videos for this template" Modal */}
+      {pendingPicker && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingPicker(null);
+          }}
+        >
+          <div className="w-full max-w-lg rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex items-start justify-between gap-2 p-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                  Rasm yoki video belgilang
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {pendingPicker.label} · {pendingPicker.subtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingPicker(null)}
+                className="p-1 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="Yopish"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto">
+              <input
+                ref={modalFileInputRef}
+                type="file"
+                accept="image/*,video/*"
+                multiple
+                className="hidden"
+                onChange={(e) => void handlePickerUploadFiles(e.target.files)}
+              />
+
+              <button
+                type="button"
+                onClick={() => modalFileInputRef.current?.click()}
+                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg border-2 border-dashed border-cyan-400 dark:border-cyan-600 bg-cyan-50/60 dark:bg-cyan-950/30 text-cyan-800 dark:text-cyan-200 text-xs font-semibold hover:bg-cyan-100/70 dark:hover:bg-cyan-950/50 transition-colors"
+              >
+                <Upload className="w-4 h-4" />
+                <span>
+                  {mediaItems.length === 0
+                    ? 'Rasm yoki qisqa video yuklash (1–8 ta)'
+                    : '+ Yana rasm yoki video qo‘shish'}
+                </span>
+              </button>
+
+              {mediaItems.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                    <span>Tartib bo‘yicha bosing ({pickerSelectedIds.length} ta belgilandi)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPickerSelectedIds((prev) =>
+                          prev.length === mediaItems.length ? [] : mediaItems.map((m) => m.id)
+                        )
+                      }
+                      className="text-cyan-600 dark:text-cyan-400 font-medium hover:underline"
+                    >
+                      {pickerSelectedIds.length === mediaItems.length
+                        ? 'Barchasini olib tashlash'
+                        : 'Barchasini tanlash'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                    {mediaItems.map((item, idx) => {
+                      const orderIdx = pickerSelectedIds.indexOf(item.id);
+                      const isChecked = orderIdx >= 0;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleTogglePickerItem(item.id)}
+                          className={`relative aspect-square rounded-lg overflow-hidden border-2 transition-all bg-black ${
+                            isChecked
+                              ? 'border-cyan-500 ring-2 ring-cyan-500/40 scale-[0.98]'
+                              : 'border-slate-200 dark:border-slate-700 opacity-70 hover:opacity-100'
+                          }`}
+                        >
+                          {item.thumbUrl ? (
+                            <img
+                              src={item.thumbUrl}
+                              alt={item.name || `Media ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-white/70">
+                              <Video className="w-5 h-5" />
+                            </div>
+                          )}
+                          {item.kind === 'video' && (
+                            <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-mono text-white">
+                              {item.durationSec ? `${item.durationSec}s` : 'video'}
+                            </span>
+                          )}
+                          <span
+                            className={`absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shadow ${
+                              isChecked
+                                ? 'bg-cyan-500 text-slate-950'
+                                : 'bg-black/55 border border-white/60 text-transparent'
+                            }`}
+                          >
+                            {isChecked ? orderIdx + 1 : <Check className="w-3 h-3" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-2">
+                  Avval kamida 1 ta rasm yoki 3–4 soniyali video belgilang.
+                </p>
+              )}
+
+              {mediaItems.some((m) => m.kind === 'video' && pickerSelectedIds.includes(m.id)) && (
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none pt-1">
+                  <input
+                    type="checkbox"
+                    checked={keepClipAudio}
+                    onChange={(e) => setKeepClipAudio(e.target.checked)}
+                    className="rounded border-slate-300 accent-cyan-500"
+                  />
+                  <span>Videodagi asl ovozni ham qo‘shish</span>
+                </label>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
+              <button
+                type="button"
+                onClick={() => setPendingPicker(null)}
+                className="px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 rounded-md hover:bg-white dark:hover:bg-slate-900"
+              >
+                Bekor
+              </button>
+              <button
+                type="button"
+                disabled={pickerSelectedIds.length === 0 || rendering}
+                onClick={() => void handleConfirmTemplatePicker()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-md disabled:opacity-45"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>
+                  {pickerSelectedIds.length > 0
+                    ? `Videoni yaratish (${pickerSelectedIds.length} ta)`
+                    : 'Avval rasm belgilang'}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>
