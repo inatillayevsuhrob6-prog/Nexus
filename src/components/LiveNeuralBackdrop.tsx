@@ -33,6 +33,12 @@ export const LiveNeuralBackdrop: React.FC<LiveNeuralBackdropProps> = ({
 
   useEffect(() => {
     if (!enabled) return;
+    if (
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(max-width: 767px), (pointer: coarse), (prefers-reduced-motion: reduce)').matches)
+    ) {
+      return;
+    }
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -42,7 +48,7 @@ export const LiveNeuralBackdrop: React.FC<LiveNeuralBackdropProps> = ({
     let rafId = 0;
     let width = window.innerWidth;
     let height = window.innerHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
     const resize = () => {
       width = window.innerWidth;
@@ -55,7 +61,7 @@ export const LiveNeuralBackdrop: React.FC<LiveNeuralBackdropProps> = ({
     };
     resize();
 
-    const nodeCount = Math.min(54, Math.max(24, Math.floor((width * height) / 28000)));
+    const nodeCount = Math.min(44, Math.max(20, Math.floor((width * height) / 34000)));
     const nodes: NodeParticle[] = Array.from({ length: nodeCount }, () => ({
       x: Math.random() * width,
       y: Math.random() * height,

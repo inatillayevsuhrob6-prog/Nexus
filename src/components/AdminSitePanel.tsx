@@ -29,12 +29,21 @@ interface OwnerEntry extends AuthOwnerProfile {
   isSelf?: boolean;
 }
 
+interface AvailableChannelEntry {
+  chatId: number;
+  title: string;
+  username: string | null;
+}
+
 interface AdminSitePanelProps {
   authToken: string;
   siteConfig: SiteConfig;
   stats: SiteStats | null;
   statsLoading: boolean;
   ownersVersion: number;
+  darkMode: boolean;
+  isSuperAdmin: boolean;
+  onThemeChange: (mode: 'light' | 'dark') => void;
   onSiteConfigUpdated: (next: SiteConfig, nextStats: SiteStats) => void;
   onOwnersUpdated: () => void;
   onAuthExpired: () => void;
@@ -97,12 +106,15 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   stats,
   statsLoading,
   ownersVersion,
+  darkMode,
+  isSuperAdmin,
+  onThemeChange,
   onSiteConfigUpdated,
   onOwnersUpdated,
   onAuthExpired,
   onRefreshStats,
 }) => {
-  const [subTab, setSubTab] = useState<AdminSubTab>('login');
+  const [subTab, setSubTab] = useState<AdminSubTab>(isSuperAdmin ? 'login' : 'stats');
   const [draft, setDraft] = useState<SiteConfig>(() => cloneConfig(siteConfig));
   const [selectedTopicIdx, setSelectedTopicIdx] = useState<number>(0);
   const [saving, setSaving] = useState<boolean>(false);
@@ -111,9 +123,17 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [imageBusy, setImageBusy] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const refreshStatsRef = useRef(onRefreshStats);
+
+  useEffect(() => {
+    refreshStatsRef.current = onRefreshStats;
+  }, [onRefreshStats]);
 
   // Owners management state
   const [owners, setOwners] = useState<OwnerEntry[]>([]);
+  const [availableChannels, setAvailableChannels] = useState<AvailableChannelEntry[]>([]);
+  const [permDrafts, setPermDrafts] = useState<Record<number, { canViewChannels: boolean; allowedChannelIds: number[] }>>({});
+  const [savingPermId, setSavingPermId] = useState<number | null>(null);
   const [ownersLoading, setOwnersLoading] = useState<boolean>(false);
   const [newOwnerId, setNewOwnerId] = useState<string>('');
   const [ownerActionBusy, setOwnerActionBusy] = useState<boolean>(false);
@@ -121,10 +141,29 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   const [confirmRemoveId, setConfirmRemoveId] = useState<number | null>(null);
 
   useEffect(() => {
+    if (!isSuperAdmin && subTab !== 'stats' && subTab !== 'users') {
+      setSubTab('stats');
+    }
+  }, [isSuperAdmin, subTab]);
+
+  useEffect(() => {
     setDraft(cloneConfig(siteConfig));
   }, [siteConfig]);
 
   const accent = ACCENT_THEME_MAP[draft.design.accent] ?? ACCENT_THEME_MAP.blue;
+
+  const hydratePermDrafts = useCallback((list: OwnerEntry[]) => {
+    const next: Record<number, { canViewChannels: boolean; allowedChannelIds: number[] }> = {};
+    for (const o of list) {
+      next[o.id] = {
+        canViewChannels: Boolean(o.permissions?.canViewChannels ?? o.canViewChannels ?? false),
+        allowedChannelIds: Array.isArray(o.permissions?.allowedChannelIds)
+          ? [...o.permissions.allowedChannelIds]
+          : [],
+      };
+    }
+    setPermDrafts(next);
+  }, []);
 
   const fetchOwners = useCallback(async () => {
     setOwnersLoading(true);
@@ -136,9 +175,16 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
         onAuthExpired();
         return;
       }
-      const data = (await res.json()) as { owners?: OwnerEntry[]; error?: string };
+      const data = (await res.json()) as {
+        owners?: OwnerEntry[];
+        availableChannels?: AvailableChannelEntry[];
+        error?: string;
+      };
       if (!res.ok) throw new Error(data.error || 'Adminlar ro‘yxatini olib bo‘lmadi.');
-      setOwners(data.owners ?? []);
+      const list = data.owners ?? [];
+      setOwners(list);
+      setAvailableChannels(data.availableChannels ?? []);
+      hydratePermDrafts(list);
     } catch (err) {
       setOwnerMsg({
         type: 'err',
@@ -147,15 +193,20 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
     } finally {
       setOwnersLoading(false);
     }
-  }, [authToken, onAuthExpired]);
+  }, [authToken, onAuthExpired, hydratePermDrafts]);
 
   useEffect(() => {
     if (subTab === 'users') {
       void fetchOwners();
-    } else if (subTab === 'stats') {
-      onRefreshStats();
     }
-  }, [subTab, ownersVersion, fetchOwners, onRefreshStats]);
+  }, [subTab, ownersVersion, fetchOwners]);
+
+  // Fire stats refresh exactly once per switch to 'stats' (no callback identity loop!)
+  useEffect(() => {
+    if (subTab === 'stats') {
+      refreshStatsRef.current();
+    }
+  }, [subTab, ownersVersion]);
 
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -274,11 +325,13 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
       }
       const data = (await res.json()) as { owners?: OwnerEntry[]; error?: string };
       if (!res.ok) throw new Error(data.error || 'ADMIN qo‘shib bo‘lmadi.');
-      setOwners(data.owners ?? []);
+      const nextList = data.owners ?? [];
+      setOwners(nextList);
+      hydratePermDrafts(nextList);
       setNewOwnerId('');
-      setOwnerMsg({ type: 'ok', text: `ID ${numericId} tasdiqlangan ADMIN lar ro‘yxatiga qo‘shildi.` });
+      setOwnerMsg({ type: 'ok', text: `ID ${numericId} qo‘shildi. Kanallar standart holatda yopiq (ruxsatni pastdan yoqishingiz mumkin).` });
       onOwnersUpdated();
-      onRefreshStats();
+      refreshStatsRef.current();
     } catch (err) {
       setOwnerMsg({
         type: 'err',
@@ -286,6 +339,47 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
       });
     } finally {
       setOwnerActionBusy(false);
+    }
+  };
+
+  const handleSavePermissions = async (targetId: number) => {
+    const perm = permDrafts[targetId] ?? { canViewChannels: false, allowedChannelIds: [] };
+    setSavingPermId(targetId);
+    setOwnerMsg(null);
+    try {
+      const res = await fetch(`/api/studio/owners/${targetId}/permissions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          canViewChannels: perm.canViewChannels,
+          allowedChannelIds: perm.allowedChannelIds,
+        }),
+      });
+      if (res.status === 401) {
+        onAuthExpired();
+        return;
+      }
+      const data = (await res.json()) as { owners?: OwnerEntry[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Ruxsatlarni saqlab bo‘lmadi.');
+      const nextList = data.owners ?? [];
+      setOwners(nextList);
+      hydratePermDrafts(nextList);
+      setOwnerMsg({
+        type: 'ok',
+        text: perm.canViewChannels
+          ? `ID ${targetId} uchun kanal ko‘rish ruxsati saqlandi.`
+          : `ID ${targetId} dan barcha kanallar yashirildi.`,
+      });
+    } catch (err) {
+      setOwnerMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Xatolik yuz berdi.',
+      });
+    } finally {
+      setSavingPermId(null);
     }
   };
 
@@ -304,10 +398,12 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
       }
       const data = (await res.json()) as { owners?: OwnerEntry[]; error?: string };
       if (!res.ok) throw new Error(data.error || 'ADMIN ni o‘chirib bo‘lmadi.');
-      setOwners(data.owners ?? []);
+      const nextList = data.owners ?? [];
+      setOwners(nextList);
+      hydratePermDrafts(nextList);
       setOwnerMsg({ type: 'ok', text: `ID ${targetId} ro‘yxatdan chiqarildi.` });
       onOwnersUpdated();
-      onRefreshStats();
+      refreshStatsRef.current();
     } catch (err) {
       setOwnerMsg({
         type: 'err',
@@ -319,16 +415,21 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   };
 
   const activeTopic = draft.aiTopics[selectedTopicIdx] ?? draft.aiTopics[0];
-  const isCmsTab = subTab !== 'users' && subTab !== 'stats';
+  const isCmsTab = isSuperAdmin && subTab !== 'users' && subTab !== 'stats';
 
-  const navTabs: Array<{ id: AdminSubTab; label: string; icon: React.ReactNode }> = [
-    { id: 'login', label: 'Kirish oynasi', icon: <Shield className="w-3.5 h-3.5" /> },
-    { id: 'home', label: 'Bosh sahifa', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
-    { id: 'ai', label: 'AI ma’lumotlari', icon: <BookOpen className="w-3.5 h-3.5" /> },
-    { id: 'design', label: 'Dizayn & Animatsiya', icon: <Palette className="w-3.5 h-3.5" /> },
-    { id: 'users', label: 'Foydalanuvchilar', icon: <Users className="w-3.5 h-3.5" /> },
-    { id: 'stats', label: 'Statistika', icon: <BarChart3 className="w-3.5 h-3.5" /> },
-  ];
+  const navTabs: Array<{ id: AdminSubTab; label: string; icon: React.ReactNode }> = isSuperAdmin
+    ? [
+        { id: 'login', label: 'Kirish oynasi', icon: <Shield className="w-3.5 h-3.5" /> },
+        { id: 'home', label: 'Bosh sahifa', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
+        { id: 'ai', label: 'AI ma’lumotlari', icon: <BookOpen className="w-3.5 h-3.5" /> },
+        { id: 'design', label: 'Dizayn & Animatsiya', icon: <Palette className="w-3.5 h-3.5" /> },
+        { id: 'users', label: 'Foydalanuvchilar', icon: <Users className="w-3.5 h-3.5" /> },
+        { id: 'stats', label: 'Statistika', icon: <BarChart3 className="w-3.5 h-3.5" /> },
+      ]
+    : [
+        { id: 'stats', label: 'Statistika', icon: <BarChart3 className="w-3.5 h-3.5" /> },
+        { id: 'users', label: 'Profil', icon: <Users className="w-3.5 h-3.5" /> },
+      ];
 
   const inputClass =
     'w-full px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/35 text-slate-900 dark:text-slate-100';
@@ -900,25 +1001,32 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
 
           <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
             <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-              Yangi foydalanuvchi uchun standart mavzu
+              Sayt mavzusi (hozir ham, standart holatda ham)
             </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Bosgan zahoti ekraningiz yorug‘ yoki qorong‘i rejimga o‘tadi. «O‘zgarishlarni saqlash» tugmasi bilan barcha yangi kiruvchilar uchun saqlanadi.
+            </p>
             <div className="flex flex-wrap gap-2">
-              {(['light', 'dark'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() =>
-                    setDraft((p) => ({ ...p, design: { ...p.design, defaultTheme: mode } }))
-                  }
-                  className={`nexus-btn-press px-4 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                    draft.design.defaultTheme === mode
-                      ? `${accent.primaryBg} text-white border-transparent`
-                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {mode === 'light' ? 'Yorug‘ rejim (Light)' : 'Qorong‘i rejim (Dark)'}
-                </button>
-              ))}
+              {(['light', 'dark'] as const).map((mode) => {
+                const isCurrent = (mode === 'dark') === darkMode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      onThemeChange(mode);
+                      setDraft((p) => ({ ...p, design: { ...p.design, defaultTheme: mode } }));
+                    }}
+                    className={`nexus-btn-press px-4 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                      isCurrent
+                        ? `${accent.primaryBg} text-white border-transparent`
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {mode === 'light' ? 'Yorug‘ rejim (Light)' : 'Qorong‘i rejim (Dark)'}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -927,30 +1035,32 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
       {/* TAB 5: Users / Admins Management */}
       {subTab === 'users' && (
         <div className="space-y-5">
-          <form
-            onSubmit={(e) => void handleAddOwner(e)}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row gap-3 items-stretch sm:items-end"
-          >
-            <div className="flex-1">
-              <label className={labelClass}>Yangi ADMIN Telegram ID raqami</label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={newOwnerId}
-                onChange={(e) => setNewOwnerId(e.target.value)}
-                placeholder="Masalan: 123456789"
-                className={`${inputClass} font-mono tabular-nums`}
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={ownerActionBusy}
-              className={`nexus-btn-press inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 whitespace-nowrap ${accent.primaryBg} ${accent.primaryHover}`}
+          {isSuperAdmin && (
+            <form
+              onSubmit={(e) => void handleAddOwner(e)}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row gap-3 items-stretch sm:items-end"
             >
-              <UserPlus className="w-4 h-4" />
-              <span>ADMIN qo‘shish</span>
-            </button>
-          </form>
+              <div className="flex-1">
+                <label className={labelClass}>Yangi ADMIN Telegram ID raqami</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={newOwnerId}
+                  onChange={(e) => setNewOwnerId(e.target.value)}
+                  placeholder="Masalan: 123456789"
+                  className={`${inputClass} font-mono tabular-nums`}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={ownerActionBusy}
+                className={`nexus-btn-press inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 whitespace-nowrap ${accent.primaryBg} ${accent.primaryHover}`}
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>ADMIN qo‘shish</span>
+              </button>
+            </form>
+          )}
 
           {ownerMsg && (
             <div
@@ -967,7 +1077,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                Tasdiqlangan ADMIN lar ({owners.length})
+                {isSuperAdmin ? `Tasdiqlangan ADMIN lar (${owners.length})` : 'ADMIN profili'}
               </h3>
               <button
                 type="button"
@@ -986,60 +1096,147 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                {owners.map((owner) => (
-                  <div
-                    key={owner.id}
-                    className="px-5 py-4 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                        {owner.fullName || `Foydalanuvchi ${owner.id}`}
-                        {owner.isSelf && (
-                          <span className="ml-2 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                            · Siz
-                          </span>
-                        )}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                        ID: {owner.id}
-                        {owner.username ? ` · @${owner.username}` : ''}
-                        {' · '}
-                        {owner.source === 'env' ? 'Asosiy (.env)' : 'Qo‘shilgan'}
-                      </p>
-                    </div>
-
-                    {owner.source !== 'env' && !owner.isSelf && (
-                      confirmRemoveId === owner.id ? (
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={ownerActionBusy}
-                            onClick={() => void handleRemoveOwner(owner.id)}
-                            className="nexus-btn-press px-3 py-1.5 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-lg"
-                          >
-                            Tasdiqlash
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRemoveId(null)}
-                            className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg"
-                          >
-                            Bekor
-                          </button>
+                {owners.map((owner) => {
+                  const isProtected = owner.source === 'env' || owner.isSuperAdmin;
+                  const perm = permDrafts[owner.id] ?? {
+                    canViewChannels: Boolean(owner.permissions?.canViewChannels ?? owner.canViewChannels ?? false),
+                    allowedChannelIds: owner.permissions?.allowedChannelIds ?? [],
+                  };
+                  return (
+                    <div key={owner.id} className="px-5 py-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                            {owner.fullName || `Foydalanuvchi ${owner.id}`}
+                            {owner.isSelf && (
+                              <span className="ml-2 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                · Siz
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                            ID: {owner.id}
+                            {owner.username ? ` · @${owner.username}` : ''}
+                            {' · '}
+                            {owner.isRootOwner
+                              ? 'Asosiy Egasi (Yashirin · O‘chirib bo‘lmaydi)'
+                              : isProtected
+                                ? 'Asosiy ADMIN (O‘chirib bo‘lmaydi)'
+                                : perm.canViewChannels
+                                  ? 'Qo‘shilgan · Kanallar ochiq'
+                                  : 'Qo‘shilgan · Kanallar yopiq'}
+                          </p>
                         </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmRemoveId(owner.id)}
-                          className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/70 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Chiqarish</span>
-                        </button>
-                      )
-                    )}
-                  </div>
-                ))}
+
+                        {isSuperAdmin && !isProtected && !owner.isSelf && (
+                          confirmRemoveId === owner.id ? (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={ownerActionBusy}
+                                onClick={() => void handleRemoveOwner(owner.id)}
+                                className="nexus-btn-press px-3 py-1.5 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-lg"
+                              >
+                                Tasdiqlash
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveId(null)}
+                                className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg"
+                              >
+                                Bekor
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(owner.id)}
+                              className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/70 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Chiqarish</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+
+                      {/* Per-admin channel visibility controls (ONLY super-admins edit added admins) */}
+                      {isSuperAdmin && !isProtected && (
+                        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <label className="flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              <input
+                                type="checkbox"
+                                checked={perm.canViewChannels}
+                                onChange={(e) =>
+                                  setPermDrafts((prev) => ({
+                                    ...prev,
+                                    [owner.id]: {
+                                      canViewChannels: e.target.checked,
+                                      allowedChannelIds: e.target.checked ? perm.allowedChannelIds : [],
+                                    },
+                                  }))
+                                }
+                                className="w-4 h-4 accent-blue-600 rounded"
+                              />
+                              <span>Ulangan kanallar bu adminga ko‘rinsin</span>
+                            </label>
+                            <button
+                              type="button"
+                              disabled={savingPermId === owner.id}
+                              onClick={() => void handleSavePermissions(owner.id)}
+                              className={`nexus-btn-press px-3 py-1.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 ${accent.primaryBg} ${accent.primaryHover}`}
+                            >
+                              {savingPermId === owner.id ? 'Saqlanmoqda...' : 'Ruxsatni saqlash'}
+                            </button>
+                          </div>
+
+                          {perm.canViewChannels && availableChannels.length > 0 && (
+                            <div className="space-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Qaysi kanallar ko‘rinsin? (Hech biri belgilanmasa — barchasi ko‘rinadi)
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                {availableChannels.map((ch) => {
+                                  const checked = perm.allowedChannelIds.includes(ch.chatId);
+                                  return (
+                                    <label
+                                      key={ch.chatId}
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                        checked
+                                          ? `${accent.softBg} ${accent.softBorder} ${accent.primaryText} font-semibold`
+                                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={(e) => {
+                                          const nextIds = e.target.checked
+                                            ? Array.from(new Set([...perm.allowedChannelIds, ch.chatId]))
+                                            : perm.allowedChannelIds.filter((id) => id !== ch.chatId);
+                                          setPermDrafts((prev) => ({
+                                            ...prev,
+                                            [owner.id]: {
+                                              canViewChannels: true,
+                                              allowedChannelIds: nextIds,
+                                            },
+                                          }));
+                                        }}
+                                        className="w-3.5 h-3.5 accent-blue-600 rounded"
+                                      />
+                                      <span className="truncate max-w-[180px]">{ch.title}</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1055,7 +1252,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
             </h3>
             <button
               type="button"
-              onClick={onRefreshStats}
+              onClick={() => refreshStatsRef.current()}
               className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${statsLoading ? 'animate-spin' : ''}`} />
@@ -1087,7 +1284,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   {item.label}
                 </p>
-                {statsLoading || !stats ? (
+                {!stats ? (
                   <div className="nexus-skeleton h-8 w-20 rounded" />
                 ) : (
                   <p className="font-display text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">

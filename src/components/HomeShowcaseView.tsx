@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
-  Bot,
   BookOpen,
   Code2,
   Film,
@@ -17,8 +16,8 @@ import {
   TerminalSquare,
   Zap,
 } from 'lucide-react';
-import heroVisualImg from '../assets/images/nexus_hero_visual_1798477081418.jpg';
-import aiShowcaseImg from '../assets/images/nexus_ai_showcase_1798477081817.jpg';
+import heroVisualImg from '../assets/images/nexus_hero_prism_1798479381383.jpg';
+import aiShowcaseImg from '../assets/images/nexus_ai_core_1798479381391.jpg';
 import type { AppLang } from '../i18n';
 import { SHOWCASE_I18N } from '../lib/showcaseI18n';
 import {
@@ -333,51 +332,115 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
             className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/25 to-slate-950/15"
           />
 
-          {/* Subtle floating capability labels with parallax */}
+          {/* Subtle unboxed top hairline caption */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute top-4 left-4 right-4 flex flex-wrap justify-between gap-2"
-            style={{
-              transform: cursorEnabled
-                ? `translate3d(${-visualTilt.px * 0.45}px, ${-visualTilt.py * 0.45}px, 0)`
-                : undefined,
-              transition: 'transform 200ms ease-out',
-            }}
+            className="pointer-events-none absolute top-5 inset-x-5 flex items-center justify-between text-[11px] font-medium text-white/80 tracking-wide"
           >
-            {copy.hero.floatingChips.map((chip, idx) => (
-              <span
-                key={chip}
-                className="nexus-float px-2.5 py-1 rounded-lg bg-white/12 backdrop-blur-md border border-white/20 text-[11px] font-medium text-white/95 shadow-sm"
-                style={{ animationDelay: `${idx * 0.7}s` }}
-              >
-                {chip}
-              </span>
-            ))}
+            <span>{copy.hero.floatingChips[0]}</span>
+            <span className="opacity-70">·</span>
+            <span>{copy.hero.floatingChips[1]}</span>
           </div>
 
-          {/* Live orbital AI ring */}
+          {/* Crisp sweeping glass highlight sheen */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-56 h-56 flex items-center justify-center"
+            className="nexus-sweep-btn pointer-events-none absolute inset-0"
+          />
+
+          {/* Live multi-layered orbital AI core */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-60 h-60 flex items-center justify-center will-change-transform"
             style={{
               transform: cursorEnabled
-                ? `translate(calc(-50% + ${visualTilt.px * 0.65}px), calc(-50% + ${visualTilt.py * 0.65}px))`
+                ? `translate3d(calc(-50% + ${visualTilt.px * 0.55}px), calc(-50% + ${visualTilt.py * 0.55}px), 0)`
                 : undefined,
-              transition: 'transform 200ms ease-out',
+              transition: 'transform 180ms ease-out',
             }}
           >
-            <div className="nexus-orbit absolute inset-0 rounded-full border border-white/25">
+            <div className="nexus-orbit absolute inset-0 rounded-full border border-cyan-300/30">
               <span
                 className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white"
-                style={{ boxShadow: `0 0 16px 3px ${accent.swatch}` }}
+                style={{ boxShadow: `0 0 18px 4px ${accent.swatch}` }}
               />
             </div>
-            <div className="nexus-orbit-reverse absolute inset-7 rounded-full border border-sky-400/45">
-              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.9)]" />
+            <div className="nexus-orbit-reverse absolute inset-7 rounded-full border border-white/25">
+              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-cyan-300 shadow-[0_0_14px_rgba(34,211,238,0.95)]" />
+              <span className="absolute top-1/2 -right-1 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/85" />
             </div>
-            <div className="nexus-orbit absolute inset-14 rounded-full border border-dashed border-white/20" />
-            <div className="nexus-float w-16 h-16 rounded-2xl bg-white/15 backdrop-blur-md border border-white/30 flex items-center justify-center text-white shadow-2xl">
-              <Bot className="w-8 h-8" strokeWidth={1.75} />
+            <div className="nexus-orbit absolute inset-12 rounded-full border border-dashed border-sky-300/35" />
+            <div className="nexus-float relative w-28 h-28 rounded-full bg-slate-950/55 backdrop-blur-md border border-cyan-300/45 flex items-center justify-center shadow-[0_0_52px_rgba(56,189,248,0.42)]">
+              <div
+                aria-hidden="true"
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 w-12 h-5 rounded-full blur-md opacity-80 nexus-thruster"
+                style={{ backgroundColor: '#38bdf8' }}
+              />
+              <svg
+                viewBox="0 0 80 86"
+                className="relative w-[84px] h-[90px] drop-shadow-[0_10px_22px_rgba(14,165,233,0.45)]"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id="nexusHeroBotShell" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#f8fafc" />
+                    <stop offset="60%" stopColor="#e2e8f0" />
+                    <stop offset="100%" stopColor="#94a3b8" />
+                  </linearGradient>
+                  <linearGradient id="nexusHeroBotVisor" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#020617" />
+                    <stop offset="100%" stopColor="#0f172a" />
+                  </linearGradient>
+                  <linearGradient id="nexusHeroBotAccent" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#38bdf8" />
+                    <stop offset="100%" stopColor={accent.swatch} />
+                  </linearGradient>
+                </defs>
+
+                {/* Pulsing Antenna */}
+                <line x1="40" y1="14" x2="40" y2="5" stroke="#94a3b8" strokeWidth="3" strokeLinecap="round" />
+                <circle cx="40" cy="5" r="4.6" fill="#38bdf8" className="nexus-antenna-pulse" />
+
+                {/* Side Ears */}
+                <rect x="9" y="30" width="6.5" height="16" rx="3.2" fill="url(#nexusHeroBotAccent)" />
+                <rect x="64.5" y="30" width="6.5" height="16" rx="3.2" fill="url(#nexusHeroBotAccent)" />
+
+                {/* Floating Waving Hands */}
+                <circle cx="10.5" cy="56" r="5.2" fill="url(#nexusHeroBotShell)" stroke="#cbd5e1" strokeWidth="1.2" className="nexus-hand-wave" />
+                <circle cx="69.5" cy="56" r="5.2" fill="url(#nexusHeroBotShell)" stroke="#cbd5e1" strokeWidth="1.2" />
+
+                {/* Main Rounded Body/Head */}
+                <rect x="14.5" y="14.5" width="51" height="44" rx="18" fill="url(#nexusHeroBotShell)" stroke="#e2e8f0" strokeWidth="1.4" />
+
+                {/* Dark Glass Visor */}
+                <rect x="20.5" y="22.5" width="39" height="25" rx="11.5" fill="url(#nexusHeroBotVisor)" />
+                <path d="M26 27 Q40 23.5 54 27" stroke="rgba(255,255,255,0.26)" strokeWidth="2" fill="none" strokeLinecap="round" />
+
+                {/* Subtle Eye-Tracking following hero card tilt */}
+                <g
+                  style={{
+                    transform: cursorEnabled
+                      ? `translate3d(${Math.max(-4.5, Math.min(4.5, visualTilt.px * 0.35)).toFixed(1)}px, ${Math.max(-3, Math.min(3, visualTilt.py * 0.25)).toFixed(1)}px, 0)`
+                      : undefined,
+                    transition: 'transform 160ms ease-out',
+                  }}
+                >
+                  <circle cx="32" cy="35" r="5" fill="#38bdf8" className="nexus-eye-blink" />
+                  <circle cx="48" cy="35" r="5" fill="#38bdf8" className="nexus-eye-blink" />
+                  <circle cx="33.6" cy="33.3" r="1.7" fill="#ffffff" />
+                  <circle cx="49.6" cy="33.3" r="1.7" fill="#ffffff" />
+                </g>
+
+                {/* Glowing Friendly Smile */}
+                <path d="M34.5 42.5 Q40 46 45.5 42.5" stroke="#7dd3fc" strokeWidth="1.9" fill="none" strokeLinecap="round" />
+
+                {/* Hover Pod Base */}
+                <ellipse cx="40" cy="65" rx="16.5" ry="6.5" fill="#1e293b" />
+                <ellipse cx="40" cy="64" rx="11.5" ry="3.5" fill="url(#nexusHeroBotAccent)" opacity="0.95" />
+
+                {/* Soft Hover Thruster Flame */}
+                <polygon points="34,70 46,70 40,83" fill="#38bdf8" opacity="0.82" className="nexus-thruster" />
+              </svg>
             </div>
           </div>
 

@@ -27,16 +27,22 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
   const copy = SHOWCASE_I18N[lang].robot;
   const accentColor = ACCENT_THEME_MAP[accent]?.swatch ?? '#2563eb';
 
-  const [hidden, setHidden] = useState(false);
+  const [hidden, setHidden] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(
+      window.matchMedia?.('(max-width: 767px), (pointer: coarse), (prefers-reduced-motion: reduce)').matches
+    );
+  });
   const [bubble, setBubble] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isSpinning, setIsSpinning] = useState(false);
-  const [eyeOffset, setEyeOffset] = useState({ x: 0, y: 0 });
   const [sparkles, setSparkles] = useState<Sparkle[]>([]);
 
   const robotWrapperRef = useRef<HTMLDivElement | null>(null);
+  const eyesGroupRef = useRef<SVGGElement | null>(null);
   const bubbleTimerRef = useRef<number | null>(null);
   const lineIdxRef = useRef(0);
+  const pointerClientRef = useRef({ x: 0, y: 0, seen: false });
 
   // Smooth spring physics state stored in ref (zero React re-renders per frame!)
   const physicsRef = useRef({
@@ -91,17 +97,9 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
     const handleGlobalMove = (e: PointerEvent) => {
       const ph = physicsRef.current;
       ph.lastPointerMove = performance.now();
-
-      // Eye tracking toward mouse cursor
-      const cx = ph.x + 38;
-      const cy = ph.y + 38;
-      const dx = e.clientX - cx;
-      const dy = e.clientY - cy;
-      const len = Math.max(1, Math.hypot(dx, dy));
-      setEyeOffset({
-        x: Math.max(-5.5, Math.min(5.5, (dx / len) * 5.5)),
-        y: Math.max(-3.5, Math.min(3.5, (dy / len) * 3.5)),
-      });
+      pointerClientRef.current.x = e.clientX;
+      pointerClientRef.current.y = e.clientY;
+      pointerClientRef.current.seen = true;
 
       if (ph.dragging) {
         const nextX = Math.max(8, Math.min(window.innerWidth - 88, e.clientX - ph.dragOffsetX));
@@ -171,6 +169,15 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
       const el = robotWrapperRef.current;
       if (el) {
         el.style.transform = `translate3d(${ph.x.toFixed(1)}px, ${(ph.y + bobY).toFixed(1)}px, 0) rotate(${ph.tilt.toFixed(1)}deg)`;
+      }
+      const eyesEl = eyesGroupRef.current;
+      if (eyesEl && pointerClientRef.current.seen) {
+        const dx = pointerClientRef.current.x - (ph.x + 38);
+        const dy = pointerClientRef.current.y - (ph.y + 38);
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const ex = Math.max(-5.5, Math.min(5.5, (dx / len) * 5.5));
+        const ey = Math.max(-3.5, Math.min(3.5, (dy / len) * 3.5));
+        eyesEl.style.transform = `translate3d(${ex.toFixed(1)}px, ${ey.toFixed(1)}px, 0)`;
       }
       rafId = requestAnimationFrame(step);
     };
@@ -316,8 +323,8 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
             <rect x="21" y="23" width="38" height="24" rx="11" fill="url(#nexusBotVisor)" />
             <path d="M26 27 Q40 24 54 27" stroke="rgba(255,255,255,0.22)" strokeWidth="2" fill="none" strokeLinecap="round" />
 
-            {/* Tracking Eyes */}
-            <g style={{ transform: `translate(${eyeOffset.x}px, ${eyeOffset.y}px)` }}>
+            {/* Tracking Eyes (60fps direct GPU transform) */}
+            <g ref={eyesGroupRef} className="will-change-transform">
               <circle cx="32" cy="35" r="4.8" fill={accentColor} className="nexus-eye-blink" />
               <circle cx="48" cy="35" r="4.8" fill={accentColor} className="nexus-eye-blink" />
               <circle cx="33.5" cy="33.5" r="1.6" fill="#ffffff" />

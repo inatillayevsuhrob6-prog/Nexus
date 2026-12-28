@@ -47,6 +47,11 @@ export interface SiteConfig {
   updatedAt: string | null;
 }
 
+export interface OwnerPermissions {
+  canViewChannels: boolean;
+  allowedChannelIds: number[];
+}
+
 export interface SiteStats {
   channelsCount: number;
   totalPublishedPosts: number;
@@ -57,6 +62,9 @@ export interface SiteStats {
   globalStopAll: boolean;
   botLanguage: 'uz' | 'ru' | 'en';
   updatedAt: string | null;
+  currentUserIsSuperAdmin?: boolean;
+  currentUserIsRootOwner?: boolean;
+  currentUserCanViewChannels?: boolean;
 }
 
 export const ACCENT_THEME_MAP: Record<

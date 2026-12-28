@@ -1092,11 +1092,20 @@ async function generateUnifiedReply(
 
 type OwnerRole = 'owner1' | 'owner2' | 'owner' | 'stranger';
 
+interface OwnerPermissions {
+  canViewChannels: boolean;
+  allowedChannelIds: number[];
+}
+
 interface OwnerProfile {
   id: number;
   role: OwnerRole;
   authorized: boolean;
   source?: 'env' | 'added';
+  isSuperAdmin?: boolean;
+  isRootOwner?: boolean;
+  canViewChannels?: boolean;
+  permissions?: OwnerPermissions;
   fullName: string | null;
   username: string | null;
   bio: string | null;
@@ -1107,6 +1116,7 @@ interface OwnerProfile {
 const ownerProfileCache = new Map<number, OwnerProfile>();
 const avatarBinaryCache = new Map<number, { data: Buffer; contentType: string; expiresAt: number }>();
 const addedOwnerIds = new Set<number>();
+const ownerPermissions = new Map<number, OwnerPermissions>();
 
 function getConfiguredOwners(): {
   owner1: number;
@@ -1134,6 +1144,99 @@ function getOwnerRole(telegramId: number): OwnerRole {
   if (owner2 > 0 && telegramId === owner2) return 'owner2';
   if (allowed.has(telegramId)) return 'owner';
   return 'stranger';
+}
+
+function isRootOwnerId(telegramId: number): boolean {
+  const { owner1 } = getConfiguredOwners();
+  return owner1 > 0 && telegramId === owner1;
+}
+
+function isSuperAdminId(telegramId: number): boolean {
+  if (!Number.isInteger(telegramId) || telegramId <= 0) return false;
+  const { envIds } = getConfiguredOwners();
+  return envIds.includes(telegramId);
+}
+
+function getOwnerPermissions(telegramId: number): OwnerPermissions {
+  if (isSuperAdminId(telegramId)) {
+    return { canViewChannels: true, allowedChannelIds: [] };
+  }
+  const stored = ownerPermissions.get(telegramId);
+  if (!stored) {
+    return { canViewChannels: false, allowedChannelIds: [] };
+  }
+  return {
+    canViewChannels: Boolean(stored.canViewChannels),
+    allowedChannelIds: Array.isArray(stored.allowedChannelIds)
+      ? stored.allowedChannelIds.filter((id) => Number.isInteger(id) && id !== 0)
+      : [],
+  };
+}
+
+function canOwnerViewChannel(telegramId: number, chatId: number): boolean {
+  if (isSuperAdminId(telegramId)) return true;
+  const { allowed } = getConfiguredOwners();
+  if (!allowed.has(telegramId)) return false;
+  const perms = getOwnerPermissions(telegramId);
+  if (!perms.canViewChannels) return false;
+  if (perms.allowedChannelIds.length === 0) return true;
+  return perms.allowedChannelIds.includes(chatId);
+}
+
+function getVisibleChannelsForOwner(telegramId: number, list: ConnectedChannel[]): ConnectedChannel[] {
+  if (isSuperAdminId(telegramId)) return list;
+  const perms = getOwnerPermissions(telegramId);
+  if (!perms.canViewChannels) return [];
+  if (perms.allowedChannelIds.length === 0) return list;
+  const allowSet = new Set(perms.allowedChannelIds);
+  return list.filter((c) => allowSet.has(c.chatId));
+}
+
+function canViewerSeeOwner(viewerId: number, targetId: number): boolean {
+  if (viewerId === targetId) return true;
+  if (isRootOwnerId(viewerId)) return true;
+  // Root owner (OWNER_ID_1) is 100% invisible to co-owner (OWNER_ID_2) and all added admins
+  if (isRootOwnerId(targetId)) return false;
+  // All founding env owners are 100% invisible to added admins
+  if (isSuperAdminId(targetId) && !isSuperAdminId(viewerId)) return false;
+  return true;
+}
+
+function getVisibleOwnerIdsForViewer(viewerId: number): number[] {
+  const { allIds } = getConfiguredOwners();
+  return allIds.filter((id) => canViewerSeeOwner(viewerId, id));
+}
+
+/**
+ * Returns notification recipients respecting BOTH invisibility hierarchy and channel visibility:
+ * - If actor is Root (OWNER_ID_1): ONLY Root is notified (stealth mode — co-owner & added admins NEVER see Root's actions!).
+ * - Otherwise: co-owner/other permitted admins are notified (and Root can silently observe when desired without leaking Root in response counts).
+ */
+function getStealthNotificationTargets(actorId?: number, channelId?: number): number[] {
+  const { allIds, owner1 } = getConfiguredOwners();
+  if (actorId && isRootOwnerId(actorId)) {
+    return [actorId];
+  }
+  return allIds.filter((id) => {
+    if (channelId !== undefined && !canOwnerViewChannel(id, channelId)) return false;
+    // Keep Root silently informed of non-Root actions if actor isn't Root
+    if (owner1 > 0 && id === owner1) return true;
+    return true;
+  });
+}
+
+function sanitizeOwnerProfileForViewer(profile: OwnerProfile, viewerId: number): OwnerProfile {
+  const superAdmin = isSuperAdminId(profile.id);
+  const rootOwner = isRootOwnerId(profile.id);
+  const perms = getOwnerPermissions(profile.id);
+  return {
+    ...profile,
+    isSuperAdmin: superAdmin,
+    // Never reveal root flag to anyone other than root itself
+    isRootOwner: viewerId === profile.id ? rootOwner : false,
+    canViewChannels: perms.canViewChannels,
+    permissions: perms,
+  };
 }
 
 async function fetchTelegramProfilePhoto(
@@ -1327,6 +1430,7 @@ interface ScheduledPostItem {
   scheduledAtLabel: string;
   sent: boolean;
   error?: string;
+  createdBy?: number;
   createdAt: string;
 }
 
@@ -1910,8 +2014,15 @@ function sanitizeLoginImageDataUrl(val: unknown, existing: string | null): strin
 
 function sanitizeSiteConfig(input: unknown, fallback: ServerSiteConfig): ServerSiteConfig {
   const base = cloneServerSiteConfig(fallback);
-  if (!input || typeof input !== 'object') return base;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return base;
   const obj = input as Record<string, unknown>;
+  if (
+    Object.prototype.hasOwnProperty.call(obj, '__proto__') ||
+    Object.prototype.hasOwnProperty.call(obj, 'constructor') ||
+    Object.prototype.hasOwnProperty.call(obj, 'prototype')
+  ) {
+    return base;
+  }
 
   if (obj.login && typeof obj.login === 'object') {
     const l = obj.login as Record<string, unknown>;
@@ -2009,26 +2120,40 @@ function sanitizeSiteConfig(input: unknown, fallback: ServerSiteConfig): ServerS
   return base;
 }
 
-function buildServerSiteStats() {
+function buildServerSiteStats(viewerId?: number) {
   const now = Date.now();
-  const { allIds } = getConfiguredOwners();
+  const visibleOwnerIds = viewerId ? getVisibleOwnerIdsForViewer(viewerId) : getConfiguredOwners().allIds;
+  const allChannels = Array.from(connectedChannels.values()).filter((c) => c.connected);
+  const visibleChannels = viewerId ? getVisibleChannelsForOwner(viewerId, allChannels) : allChannels;
   let totalPublishedPosts = 0;
-  for (const cnt of channelPostCounts.values()) {
+  for (const ch of visibleChannels) {
+    const cnt = channelPostCounts.get(ch.chatId) ?? 0;
     if (Number.isFinite(cnt) && cnt > 0) totalPublishedPosts += cnt;
   }
-  const activeSessionsCount = Array.from(ownerSessions.values()).filter((s) => s.expiresAt > now).length;
-  const scheduledPostsCount = Array.from(scheduledPostItems.values()).filter((p) => !p.sent).length;
+  const activeSessionsCount = Array.from(ownerSessions.values()).filter(
+    (s) => s.expiresAt > now && (!viewerId || canViewerSeeOwner(viewerId, s.telegramId))
+  ).length;
+  const visibleChannelIds = new Set(visibleChannels.map((c) => c.chatId));
+  const scheduledPostsCount = Array.from(scheduledPostItems.values()).filter(
+    (p) => !p.sent && visibleChannelIds.has(p.channelId)
+  ).length;
   const remindersCount = Array.from(reminderItems.values()).filter((r) => !r.sent).length;
+  const currentUserIsSuperAdmin = viewerId ? isSuperAdminId(viewerId) : false;
+  const currentUserIsRootOwner = viewerId ? isRootOwnerId(viewerId) : false;
+  const currentUserCanViewChannels = viewerId ? getOwnerPermissions(viewerId).canViewChannels : false;
   return {
-    channelsCount: connectedChannels.size,
+    channelsCount: visibleChannels.length,
     totalPublishedPosts,
-    ownersCount: allIds.length,
+    ownersCount: visibleOwnerIds.length,
     activeSessionsCount,
     scheduledPostsCount,
     remindersCount,
     globalStopAll,
     botLanguage,
     updatedAt: siteConfig.updatedAt,
+    currentUserIsSuperAdmin,
+    currentUserIsRootOwner,
+    currentUserCanViewChannels,
   };
 }
 
@@ -2037,6 +2162,7 @@ function parseRuntimeStateObject(filePath: string): {
   statsHistory?: Record<string, ChartPoint[]>;
   postCounts?: Record<string, number>;
   addedOwnerIds?: number[];
+  ownerPermissions?: Record<string, OwnerPermissions>;
   lastDailyMorningReportDate?: string | null;
   globalStopAll?: boolean;
   botLanguage?: BotLang;
@@ -2077,6 +2203,21 @@ function loadRuntimeChannels(): void {
         const num = Number(oid);
         if (Number.isInteger(num) && num > 0) {
           addedOwnerIds.add(num);
+        }
+      }
+    }
+    if (raw.ownerPermissions && typeof raw.ownerPermissions === 'object') {
+      for (const [oidStr, perm] of Object.entries(raw.ownerPermissions)) {
+        const oid = Number(oidStr);
+        if (Number.isInteger(oid) && oid > 0 && perm && typeof perm === 'object') {
+          ownerPermissions.set(oid, {
+            canViewChannels: Boolean((perm as OwnerPermissions).canViewChannels),
+            allowedChannelIds: Array.isArray((perm as OwnerPermissions).allowedChannelIds)
+              ? (perm as OwnerPermissions).allowedChannelIds
+                  .map((v) => Number(v))
+                  .filter((v) => Number.isInteger(v) && v !== 0)
+              : [],
+          });
         }
       }
     }
@@ -2201,11 +2342,21 @@ function saveRuntimeChannels(): void {
       .filter((r) => r.expiresAt + 24 * 60 * 60 * 1000 > now)
       .slice(-100);
 
+    const ownerPermissionsObj: Record<string, OwnerPermissions> = {};
+    for (const [oid, perm] of ownerPermissions.entries()) {
+      ownerPermissionsObj[String(oid)] = {
+        canViewChannels: Boolean(perm.canViewChannels),
+        allowedChannelIds: Array.isArray(perm.allowedChannelIds)
+          ? perm.allowedChannelIds.filter((v) => Number.isInteger(v) && v !== 0)
+          : [],
+      };
+    }
     const payload = {
       channels: Array.from(connectedChannels.values()),
       statsHistory: statsHistoryObj,
       postCounts: postCountsObj,
       addedOwnerIds: Array.from(addedOwnerIds),
+      ownerPermissions: ownerPermissionsObj,
       lastDailyMorningReportDate,
       globalStopAll,
       botLanguage,
@@ -2246,6 +2397,7 @@ loadRuntimeChannels();
 const BOT_COMMANDS_BY_LANG: Record<BotLang, Array<{ command: string; description: string }>> = {
   uz: [
     { command: 'start', description: 'Asosiy menyu va veb-ilovani ochish' },
+    { command: 'menu', description: 'Ilova menyusini yangilash va ochish' },
     { command: 'help', description: 'Barcha buyruqlar va namunalar ro‘yxati' },
     { command: 'hisobot', description: 'Kunlik statistika va grafik PNG olish' },
     { command: 'post', description: 'Mavzu bo‘yicha kanal postini yaratish' },
@@ -2257,6 +2409,7 @@ const BOT_COMMANDS_BY_LANG: Record<BotLang, Array<{ command: string; description
   ],
   ru: [
     { command: 'start', description: 'Главное меню и веб-панель' },
+    { command: 'menu', description: 'Обновить и открыть меню приложения' },
     { command: 'help', description: 'Список всех команд и примеры' },
     { command: 'hisobot', description: 'Ежедневная статистика и график PNG' },
     { command: 'post', description: 'Создать пост для канала по теме' },
@@ -2268,6 +2421,7 @@ const BOT_COMMANDS_BY_LANG: Record<BotLang, Array<{ command: string; description
   ],
   en: [
     { command: 'start', description: 'Main menu & web console' },
+    { command: 'menu', description: 'Refresh & open app menu' },
     { command: 'help', description: 'Command list & usage examples' },
     { command: 'hisobot', description: 'Daily channel stats & PNG chart' },
     { command: 'post', description: 'Draft a channel post from a topic' },
@@ -2968,10 +3122,12 @@ async function sendMorningGreetingAndStats(
 
   let channelsReported = 0;
   for (const ch of activeChannels) {
+    const allowedRecipients = reachableOwners.filter((oid) => canOwnerViewChannel(oid, ch.chatId));
+    if (allowedRecipients.length === 0) continue;
     try {
       const report = await buildChannelReportChart(token, ch, reportLang);
       channelsReported += 1;
-      for (const oid of reachableOwners) {
+      for (const oid of allowedRecipients) {
         await sendTelegramPhoto(
           token,
           oid,
@@ -3709,6 +3865,13 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               await tgCall('answerCallbackQuery', { callback_query_id: cb.id });
 
               if (cbData.startsWith('lang:')) {
+                if (!isSuperAdminId(cb.from.id)) {
+                  await tgCall('sendMessage', {
+                    chat_id: chatId,
+                    text: '⛔ Bot tilini faqat asosiy ADMIN o‘zgartirishi mumkin.',
+                  });
+                  continue;
+                }
                 const nextLang = normalizeBotLang(cbData.slice('lang:'.length));
                 botLanguage = nextLang;
                 saveRuntimeChannels();
@@ -3730,7 +3893,10 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               if (cbData.startsWith('botpost_pub:')) {
                 const draftKey = cbData.slice('botpost_pub:'.length);
                 const draft = botPendingDrafts.get(draftKey);
-                const activeCh = Array.from(connectedChannels.values()).filter((c) => c.connected);
+                const activeCh = getVisibleChannelsForOwner(
+                  cb.from.id,
+                  Array.from(connectedChannels.values()).filter((c) => c.connected)
+                );
                 if (!draft) {
                   await tgCall('sendMessage', {
                     chat_id: chatId,
@@ -3741,7 +3907,9 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 if (activeCh.length === 0) {
                   await tgCall('sendMessage', {
                     chat_id: chatId,
-                    text: '⚠️ Hozircha ulangan kanal yo‘q. Avval /connect @kanal orqali kanal ulang.',
+                    text: isSuperAdminId(cb.from.id)
+                      ? '⚠️ Hozircha ulangan kanal yo‘q. Avval /connect @kanal orqali kanal ulang.'
+                      : '⛔ Sizga hozircha kanal ko‘rish yoki post joylash ruxsati berilmagan.',
                   });
                   continue;
                 }
@@ -3750,9 +3918,10 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                   const published = await sendChannelPost(token, targetCh.chatId, draft.content, draft.imageDataUrl ?? null);
                   botPendingDrafts.delete(draftKey);
                   const linkPart = published.link ? `\n🔗 ${published.link}` : '';
+                  const notifyTargets = getStealthNotificationTargets(cb.from.id, targetCh.chatId);
                   await notifyOwners(
                     token,
-                    Array.from(allowedOwners),
+                    notifyTargets,
                     `✅ <b>Kanalga post joylandi!</b>\n📢 Kanal: <b>${targetCh.title}</b>${linkPart}`
                   );
                 } catch (err) {
@@ -3874,7 +4043,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               continue;
             }
 
-            // Auto-detect when bot is added/removed as channel or group administrator (ONLY by authorized owners)
+            // Auto-detect when bot is added/removed as channel or group administrator (ONLY by founding super-admins)
             if (
               upd.my_chat_member &&
               (upd.my_chat_member.chat.type === 'channel' ||
@@ -3882,7 +4051,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 upd.my_chat_member.chat.type === 'group')
             ) {
               const cm = upd.my_chat_member;
-              if (!cm.from?.id || !allowedOwners.has(cm.from.id)) {
+              if (!cm.from?.id || !isSuperAdminId(cm.from.id)) {
                 const status = cm.new_chat_member?.status;
                 if (status && status !== 'left' && status !== 'kicked') {
                   await tgCall('leaveChat', { chat_id: cm.chat.id });
@@ -3905,7 +4074,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
 
               await notifyOwners(
                 token,
-                Array.from(allowedOwners),
+                getStealthNotificationTargets(cm.from.id, ch.chatId),
                 ch.connected
                   ? `📢 <b>Kanal avtomatik ulandi!</b>\nNomi: <b>${ch.title}</b>\nID: <code>${ch.chatId}</code>\nEndi tasdiqlangan postlar shu kanalga joylanadi.`
                   : `⚠️ <b>Kanal uzildi:</b> ${ch.title} (<code>${ch.chatId}</code>)`
@@ -3977,17 +4146,24 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               profileSource: 'telegram_message',
             });
 
-            // Auto-connect forwarded channel/group post
+            // Auto-connect forwarded channel/group post (only founding super-admins)
             const fwdChat = msg.forward_origin?.chat || msg.forward_from_chat;
             if (
               fwdChat &&
               (fwdChat.type === 'channel' || fwdChat.type === 'supergroup' || fwdChat.type === 'group')
             ) {
+              if (!isSuperAdminId(userId)) {
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text: '⛔ Kanal ulash huquqi faqat asosiy ADMIN da mavjud.',
+                });
+                continue;
+              }
               try {
                 const connected = await connectChannelByIdentifier(token, fwdChat.id);
                 await notifyOwners(
                   token,
-                  Array.from(allowedOwners),
+                  getStealthNotificationTargets(userId, connected.chatId),
                   `📢 <b>Kanal ulandi:</b> ${connected.title} (<code>${connected.chatId}</code>)`
                 );
               } catch (err) {
@@ -4031,6 +4207,13 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
             const cmdArg = cmdMatch?.[2]?.trim() ?? '';
 
             if (cmdName === '/connect') {
+              if (!isSuperAdminId(userId)) {
+                await tgCall('sendMessage', {
+                  chat_id: msg.chat.id,
+                  text: '⛔ Kanal ulash huquqi faqat asosiy ADMIN da mavjud.',
+                });
+                continue;
+              }
               if (!cmdArg) {
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
@@ -4047,7 +4230,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 const connected = await connectChannelByIdentifier(token, cmdArg);
                 await notifyOwners(
                   token,
-                  Array.from(allowedOwners),
+                  getStealthNotificationTargets(userId, connected.chatId),
                   `📢 <b>Kanal ulandi:</b> ${connected.title} (<code>${connected.chatId}</code>)`
                 );
               } catch (err) {
@@ -4308,23 +4491,24 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
             }
 
             if (cmdName === '/hisobot' || cmdName === '/stat' || text === '📊 BUGUNGI HISOBOT') {
-              await sendMorningGreetingAndStats(token, Array.from(allowedOwners), {
+              await sendMorningGreetingAndStats(token, [userId], {
                 respectStopAll: false,
                 language: botLanguage,
               });
               continue;
             }
 
-            if (cmdName === '/start' || text === '🏠 BOSH MENYU') {
+            if (cmdName === '/start' || cmdName === '/menu' || cmdName === '/app' || text === '🏠 BOSH MENYU') {
+              void syncSingleOwnerBotUi(token, userId, botLanguage);
               const profileLine = senderName
                 ? `ADMIN · ${senderName}${msg.from.username ? ` (@${msg.from.username})` : ''}`
                 : 'ADMIN';
               const startText =
                 botLanguage === 'ru'
-                  ? `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nОткройте панель кнопкой ниже или напишите вопрос прямо сюда.`
+                  ? `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nОткройте панель кнопкой ниже или через кнопку меню слева от поля ввода.`
                   : botLanguage === 'en'
-                    ? `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nOpen the web console below or message me directly here.`
-                    : `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nQuyidagi tugma orqali saytni oching yoki savolingizni yozing.`;
+                    ? `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nOpen the web console below or via the menu button beside the input bar.`
+                    : `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nQuyidagi tugma yoki chat menyusidagi «Ilovani ochish» tugmasi orqali saytni oching.`;
 
               await tgCall('sendMessage', {
                 chat_id: msg.chat.id,
@@ -4363,6 +4547,13 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               const parsedCmd = await parseAdminCommandIntent(text, botLanguage);
 
               if (parsedCmd.intent === 'stop_all') {
+                if (!isSuperAdminId(userId)) {
+                  await tgCall('sendMessage', {
+                    chat_id: msg.chat.id,
+                    text: '⛔ Avtomatik tizimni faqat asosiy ADMIN to‘xtatishi mumkin.',
+                  });
+                  continue;
+                }
                 globalStopAll = true;
                 saveRuntimeChannels();
                 await tgCall('sendMessage', {
@@ -4374,6 +4565,13 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               }
 
               if (parsedCmd.intent === 'resume_all') {
+                if (!isSuperAdminId(userId)) {
+                  await tgCall('sendMessage', {
+                    chat_id: msg.chat.id,
+                    text: '⛔ Avtomatik tizimni faqat asosiy ADMIN yoqishi mumkin.',
+                  });
+                  continue;
+                }
                 globalStopAll = false;
                 saveRuntimeChannels();
                 await tgCall('sendMessage', {
@@ -4385,7 +4583,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               }
 
               if (parsedCmd.intent === 'send_report') {
-                await sendMorningGreetingAndStats(token, Array.from(allowedOwners), {
+                await sendMorningGreetingAndStats(token, [userId], {
                   respectStopAll: false,
                   language: botLanguage,
                 });
@@ -4393,11 +4591,16 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               }
 
               if (parsedCmd.intent === 'list_channels') {
-                const list = Array.from(connectedChannels.values()).filter((c) => c.connected);
+                const list = getVisibleChannelsForOwner(
+                  userId,
+                  Array.from(connectedChannels.values()).filter((c) => c.connected)
+                );
                 if (list.length === 0) {
                   await tgCall('sendMessage', {
                     chat_id: msg.chat.id,
-                    text: '📭 Hozircha ulangan kanal yo‘q. Ulash uchun: /connect @kanal_nomi',
+                    text: isSuperAdminId(userId)
+                      ? '📭 Hozircha ulangan kanal yo‘q. Ulash uchun: /connect @kanal_nomi'
+                      : '📭 Sizga hozircha kanal ko‘rish ruxsati berilmagan.',
                   });
                 } else {
                   const lines = list
@@ -4464,7 +4667,10 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 parsedCmd.intent === 'publish_post'
               ) {
                 const postTopic = parsedCmd.topic || text;
-                const activeCh = Array.from(connectedChannels.values()).filter((c) => c.connected);
+                const activeCh = getVisibleChannelsForOwner(
+                  userId,
+                  Array.from(connectedChannels.values()).filter((c) => c.connected)
+                );
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
                   text: `✍️ "${postTopic.slice(0, 80)}" mavzusida post tayyorlayapman...`,
@@ -4508,6 +4714,7 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                     scheduledAtMs: parsedCmd.scheduledMs,
                     scheduledAtLabel: label,
                     sent: false,
+                    createdBy: userId,
                     createdAt: new Date().toISOString(),
                   });
                   saveRuntimeChannels();
@@ -4769,9 +4976,120 @@ function addDirToZip(zip: JSZip, dirPath: string, zipBase: string): void {
   }
 }
 
+function createRateLimiter(options: { windowMs: number; max: number; message: string }) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of buckets.entries()) {
+      if (v.resetAt <= now) buckets.delete(k);
+    }
+  }, Math.max(30_000, Math.min(options.windowMs, 300_000)));
+  if (typeof timer.unref === 'function') timer.unref();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+    const now = Date.now();
+    if (buckets.size > 5000 && !buckets.has(ip)) {
+      res.status(429).json({ error: options.message });
+      return;
+    }
+    const entry = buckets.get(ip);
+    if (!entry || entry.resetAt <= now) {
+      buckets.set(ip, { count: 1, resetAt: now + options.windowMs });
+      next();
+      return;
+    }
+    entry.count += 1;
+    if (entry.count > options.max) {
+      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: options.message });
+      return;
+    }
+    next();
+  };
+}
+
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Baseline HTTP security headers (compatible with Telegram Mini App & preview iframe)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader(
+      'Content-Security-Policy',
+      "base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://*.google.com https://*.googleapis.com https://*.usercontent.goog;"
+    );
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+    if (forwardedProto === 'https' || req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Global & strict auth rate limiting against brute-force and flood requests
+  app.use(
+    '/api',
+    createRateLimiter({
+      windowMs: 60_000,
+      max: 180,
+      message: 'So‘rovlar soni juda ko‘payib ketdi. Bir daqiqadan so‘ng qayta urinib ko‘ring.',
+    })
+  );
+  app.use(
+    '/api/auth/request-code',
+    createRateLimiter({
+      windowMs: 10 * 60_000,
+      max: 8,
+      message: 'Juda ko‘p kod so‘raldi. Birozdan so‘ng qayta urinib ko‘ring.',
+    })
+  );
+  app.use(
+    '/api/auth/verify-code',
+    createRateLimiter({
+      windowMs: 10 * 60_000,
+      max: 12,
+      message: 'Kod tekshirish urinishlari oshib ketdi. Biroz kuting.',
+    })
+  );
+  app.use(
+    '/api/auth/bootstrap',
+    createRateLimiter({
+      windowMs: 15 * 60_000,
+      max: 6,
+      message: 'Urinishlar soni oshib ketdi. Keyinroq urinib ko‘ring.',
+    })
+  );
+  app.use(
+    '/api/auth/telegram-webapp',
+    createRateLimiter({
+      windowMs: 5 * 60_000,
+      max: 24,
+      message: 'Kirish so‘rovlari juda ko‘p. Biroz kuting.',
+    })
+  );
+
   app.use(express.json({ limit: '35mb' }));
+
+  // Handle malformed JSON payloads safely without leaking stack traces
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'So‘rov formati noto‘g‘ri.' });
+      return;
+    }
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({ error: 'Yuborilgan ma’lumot hajmi juda katta.' });
+      return;
+    }
+    next(err);
+  });
 
   const bridgeStatus = startTelegramBridgeIfConfigured();
 
@@ -4792,12 +5110,14 @@ async function startServer() {
     const session = getValidSessionFromRequest(req);
     let currentUser: OwnerProfile | null = null;
     if (session) {
-      currentUser = await resolveTelegramOwnerProfile(session.telegramId);
+      const resolved = await resolveTelegramOwnerProfile(session.telegramId);
+      currentUser = sanitizeOwnerProfileForViewer(resolved, session.telegramId);
     }
+    const visibleCount = session ? getVisibleOwnerIdsForViewer(session.telegramId).length : 0;
     res.json({
       authenticated: Boolean(session && currentUser?.authorized),
       bootstrapRequired: allIds.length === 0,
-      ownerCount: allIds.length,
+      ownerCount: visibleCount,
       hasBotToken: Boolean(token),
       botUsername: session ? cachedBotUsername : null,
       currentUser,
@@ -4961,6 +5281,7 @@ async function startServer() {
     const expectedBuf = Buffer.from(pending.codeHash, 'hex');
     const actualBuf = Buffer.from(hashOtpCode(code), 'hex');
     if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      saveRuntimeChannels();
       res.status(401).json({ error: 'Tasdiqlash kodi noto‘g‘ri.' });
       return;
     }
@@ -4996,6 +5317,10 @@ async function startServer() {
       res.json({ status: 'expired' });
       return;
     }
+    if (pending.completed) {
+      res.json({ status: pending.completedStatus === 'denied' ? 'denied' : 'expired' });
+      return;
+    }
     if (pending.deniedViaTelegram) {
       pending.completed = true;
       pending.completedStatus = 'denied';
@@ -5018,6 +5343,7 @@ async function startServer() {
 
     pending.completed = true;
     pending.completedStatus = 'approved';
+    saveRuntimeChannels();
     const session = issueOwnerSession(pending.telegramId);
     const currentUser = await resolveTelegramOwnerProfile(pending.telegramId);
     res.json({ status: 'approved', token: session.token, currentUser });
@@ -5055,15 +5381,16 @@ async function startServer() {
   app.use('/api/studio', requireOwnerAuth);
   app.use('/api/project', requireOwnerAuth);
 
-  app.get('/api/studio/provider', async (_req: Request, res: Response) => {
+  app.get('/api/studio/provider', async (req: AuthenticatedRequest, res: Response) => {
     const groqKey = getGroqApiKey();
-    const { allIds } = getConfiguredOwners();
+    const viewerId = req.ownerSession?.telegramId ?? 0;
+    const ownersConfigured = getVisibleOwnerIdsForViewer(viewerId).length;
     if (!groqKey) {
       res.json({
         activeProvider: 'none',
         model: null,
         telegramBotActive: bridgeStatus.active,
-        ownersConfigured: allIds.length,
+        ownersConfigured,
       });
       return;
     }
@@ -5073,18 +5400,24 @@ async function startServer() {
       model: resolvedActiveChatModel || chatModels[0] || DEFAULT_GROQ_CHAT_MODEL,
       availableModels: chatModels.slice(0, 8),
       telegramBotActive: bridgeStatus.active,
-      ownersConfigured: allIds.length,
+      ownersConfigured,
     });
   });
 
-  app.get('/api/studio/site-config', (_req: Request, res: Response) => {
+  app.get('/api/studio/site-config', (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
     res.json({
       siteConfig,
-      stats: buildServerSiteStats(),
+      stats: buildServerSiteStats(viewerId),
     });
   });
 
-  app.post('/api/studio/site-config', (req: Request, res: Response) => {
+  app.post('/api/studio/site-config', (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Sayt sozlamalarini faqat asosiy ADMIN o‘zgartira oladi.' });
+      return;
+    }
     const incoming = req.body?.siteConfig ?? req.body;
     if (!incoming || typeof incoming !== 'object') {
       res.status(400).json({ error: 'Sozlamalar ma’lumoti noto‘g‘ri.' });
@@ -5111,89 +5444,171 @@ async function startServer() {
     res.json({
       ok: true,
       siteConfig,
-      stats: buildServerSiteStats(),
+      stats: buildServerSiteStats(actorId),
     });
   });
 
-  app.post('/api/studio/site-config/reset', (_req: Request, res: Response) => {
+  app.post('/api/studio/site-config/reset', (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Standart holatga faqat asosiy ADMIN qaytara oladi.' });
+      return;
+    }
     siteConfig = cloneServerSiteConfig(DEFAULT_SERVER_SITE_CONFIG);
     siteConfig.updatedAt = new Date().toISOString();
     saveRuntimeChannels();
     res.json({
       ok: true,
       siteConfig,
-      stats: buildServerSiteStats(),
+      stats: buildServerSiteStats(actorId),
     });
   });
 
   app.get('/api/studio/owners', async (req: AuthenticatedRequest, res: Response) => {
-    const { owner1, owner2, allIds } = getConfiguredOwners();
-    const profiles = await Promise.all(allIds.map((id) => resolveTelegramOwnerProfile(id)));
     const currentId = req.ownerSession?.telegramId ?? 0;
+    const { owner1, owner2 } = getConfiguredOwners();
+    const visibleIds = getVisibleOwnerIdsForViewer(currentId);
+    const profiles = await Promise.all(visibleIds.map((id) => resolveTelegramOwnerProfile(id)));
     const owners = profiles.map((p) => ({
-      ...p,
+      ...sanitizeOwnerProfileForViewer(p, currentId),
       isSelf: p.id === currentId,
     }));
+    const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(currentId, owner1);
+    const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(currentId, owner2);
+    const availableChannels = isSuperAdminId(currentId)
+      ? Array.from(connectedChannels.values())
+          .filter((c) => c.connected)
+          .map((c) => ({ chatId: c.chatId, title: c.title, username: c.username }))
+      : [];
     res.json({
       owners,
-      owner1: profiles.find((p) => p.id === owner1) ?? null,
-      owner2: profiles.find((p) => p.id === owner2) ?? null,
+      owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
+      owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
+      availableChannels,
+      currentUserIsSuperAdmin: isSuperAdminId(currentId),
+      currentUserIsRootOwner: isRootOwnerId(currentId),
     });
   });
 
   app.post('/api/studio/owners/add', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Yangi ADMIN qo‘shish huquqi faqat asosiy ADMIN da mavjud.' });
+      return;
+    }
     const newId = Number(req.body?.telegramId);
     if (!Number.isInteger(newId) || newId <= 0) {
       res.status(400).json({ error: 'To‘g‘ri Telegram raqamli ID kiriting (masalan: 123456789).' });
       return;
     }
-    const { allowed, owner1, owner2, allIds: beforeIds } = getConfiguredOwners();
+    const { allowed, owner1, owner2 } = getConfiguredOwners();
     if (allowed.has(newId)) {
       res.status(409).json({ error: `Telegram ID ${newId} allaqachon ADMIN ro‘yxatida bor.` });
       return;
     }
 
     addedOwnerIds.add(newId);
+    // Default added admin permissions: channels HIDDEN until super-admin explicitly enables them!
+    ownerPermissions.set(newId, {
+      canViewChannels: Boolean(req.body?.canViewChannels === true),
+      allowedChannelIds: [],
+    });
     strangerNoticeSent.delete(newId);
     saveRuntimeChannels();
 
-    const addedProfile = await resolveTelegramOwnerProfile(newId);
+    const addedProfile = sanitizeOwnerProfileForViewer(await resolveTelegramOwnerProfile(newId), actorId);
     const token = getBotToken();
     if (token) {
       void syncSingleOwnerBotUi(token, newId, botLanguage);
       const safeFullName = addedProfile.fullName
         ? addedProfile.fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         : '';
+      // Stealth: if Root added this admin, ONLY Root + newly added admin are notified (never co-owner!)
+      const notifyIds = isRootOwnerId(actorId)
+        ? [actorId, newId]
+        : Array.from(new Set([...getStealthNotificationTargets(actorId), newId]));
       void notifyOwners(
         token,
-        Array.from(new Set([...beforeIds, newId])),
+        notifyIds,
         `👑 <b>Yangi ADMIN qo‘shildi!</b>\n🆔 ID: <code>${newId}</code>${
           safeFullName ? `\n👤 Ism: <b>${safeFullName}</b>` : ''
-        }\nQo‘shgan ADMIN: <code>${req.ownerSession?.telegramId ?? ''}</code>`
+        }`
       );
     }
 
-    const { allIds } = getConfiguredOwners();
-    const profiles = await Promise.all(allIds.map((id) => resolveTelegramOwnerProfile(id)));
-    const currentId = req.ownerSession?.telegramId ?? 0;
+    const visibleIds = getVisibleOwnerIdsForViewer(actorId);
+    const profiles = await Promise.all(visibleIds.map((id) => resolveTelegramOwnerProfile(id)));
+    const owners = profiles.map((p) => ({
+      ...sanitizeOwnerProfileForViewer(p, actorId),
+      isSelf: p.id === actorId,
+    }));
+    const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(actorId, owner1);
+    const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(actorId, owner2);
     res.json({
       ok: true,
       owner: addedProfile,
-      owners: profiles.map((p) => ({ ...p, isSelf: p.id === currentId })),
-      owner1: profiles.find((p) => p.id === owner1) ?? null,
-      owner2: profiles.find((p) => p.id === owner2) ?? null,
+      owners,
+      owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
+      owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
     });
   });
 
-  app.delete('/api/studio/owners/:telegramId', async (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/studio/owners/:telegramId/permissions', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Ruxsatlarni faqat asosiy ADMIN o‘zgartira oladi.' });
+      return;
+    }
     const targetId = Number(req.params.telegramId);
     if (!Number.isInteger(targetId) || targetId <= 0) {
       res.status(400).json({ error: 'Noto‘g‘ri Telegram ID.' });
       return;
     }
-    const { envIds, allIds } = getConfiguredOwners();
+    if (isSuperAdminId(targetId)) {
+      res.status(400).json({ error: 'Asosiy ADMIN ruxsatlarini cheklab bo‘lmaydi.' });
+      return;
+    }
+    if (!addedOwnerIds.has(targetId)) {
+      res.status(404).json({ error: 'Bu ID qo‘shilgan ADMIN lar ro‘yxatida topilmadi.' });
+      return;
+    }
+    const canViewChannels = Boolean(req.body?.canViewChannels);
+    const rawAllowed = Array.isArray(req.body?.allowedChannelIds) ? req.body.allowedChannelIds : [];
+    const allowedChannelIds: number[] = rawAllowed
+      .map((v: unknown) => Number(v))
+      .filter((v: number) => Number.isInteger(v) && v !== 0 && connectedChannels.has(v));
+    const uniqueChannelIds = Array.from(new Set(allowedChannelIds));
+
+    const updatedPerms: OwnerPermissions = {
+      canViewChannels,
+      allowedChannelIds: canViewChannels ? uniqueChannelIds : [],
+    };
+    ownerPermissions.set(targetId, updatedPerms);
+    saveRuntimeChannels();
+
+    const visibleIds = getVisibleOwnerIdsForViewer(actorId);
+    const profiles = await Promise.all(visibleIds.map((id) => resolveTelegramOwnerProfile(id)));
+    const owners = profiles.map((p) => ({
+      ...sanitizeOwnerProfileForViewer(p, actorId),
+      isSelf: p.id === actorId,
+    }));
+    res.json({ ok: true, permissions: updatedPerms, owners });
+  });
+
+  app.delete('/api/studio/owners/:telegramId', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'ADMIN ni chiqarish huquqi faqat asosiy ADMIN da mavjud.' });
+      return;
+    }
+    const targetId = Number(req.params.telegramId);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      res.status(400).json({ error: 'Noto‘g‘ri Telegram ID.' });
+      return;
+    }
+    const { envIds, allIds, owner1, owner2 } = getConfiguredOwners();
     if (envIds.includes(targetId)) {
-      res.status(400).json({ error: 'Secrets / .env da belgilangan asosiy ADMIN ni o‘chirib bo‘lmaydi.' });
+      res.status(403).json({ error: 'Asosiy himoyalangan ADMIN ni chiqarib bo‘lmaydi.' });
       return;
     }
     if (!addedOwnerIds.has(targetId)) {
@@ -5204,12 +5619,13 @@ async function startServer() {
       res.status(400).json({ error: 'Kamida bitta ADMIN qolishi shart.' });
       return;
     }
-    if (req.ownerSession?.telegramId === targetId) {
+    if (actorId === targetId) {
       res.status(400).json({ error: 'O‘zingiz kirib turgan ADMIN profilini o‘chira olmaysiz.' });
       return;
     }
 
     addedOwnerIds.delete(targetId);
+    ownerPermissions.delete(targetId);
     for (const [tok, sess] of ownerSessions.entries()) {
       if (sess.telegramId === targetId) {
         if (sess.sessionId) revokedSessionIds.add(sess.sessionId);
@@ -5223,31 +5639,42 @@ async function startServer() {
       void clearOwnerBotUi(token, targetId);
     }
 
-    const { allIds: nextIds, owner1, owner2 } = getConfiguredOwners();
-    const profiles = await Promise.all(nextIds.map((id) => resolveTelegramOwnerProfile(id)));
-    const currentId = req.ownerSession?.telegramId ?? 0;
+    const visibleIds = getVisibleOwnerIdsForViewer(actorId);
+    const profiles = await Promise.all(visibleIds.map((id) => resolveTelegramOwnerProfile(id)));
+    const owners = profiles.map((p) => ({
+      ...sanitizeOwnerProfileForViewer(p, actorId),
+      isSelf: p.id === actorId,
+    }));
+    const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(actorId, owner1);
+    const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(actorId, owner2);
     res.json({
       ok: true,
-      owners: profiles.map((p) => ({ ...p, isSelf: p.id === currentId })),
-      owner1: profiles.find((p) => p.id === owner1) ?? null,
-      owner2: profiles.find((p) => p.id === owner2) ?? null,
+      owners,
+      owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
+      owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
     });
   });
 
-  app.post('/api/studio/identify-owner', async (req: Request, res: Response) => {
+  app.post('/api/studio/identify-owner', async (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
     const rawId = Number(req.body?.telegramId);
     if (!Number.isInteger(rawId) || rawId <= 0) {
       res.status(400).json({ error: 'To‘g‘ri Telegram raqamli ID kiriting.' });
       return;
     }
-    const profile = await resolveTelegramOwnerProfile(rawId);
+    if (!canViewerSeeOwner(viewerId, rawId)) {
+      res.status(404).json({ error: 'Foydalanuvchi topilmadi.' });
+      return;
+    }
+    const profile = sanitizeOwnerProfileForViewer(await resolveTelegramOwnerProfile(rawId), viewerId);
     res.json(profile);
   });
 
-  app.get('/api/studio/owner-avatar/:telegramId', async (req: Request, res: Response) => {
+  app.get('/api/studio/owner-avatar/:telegramId', async (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
     const telegramId = Number(req.params.telegramId);
     const token = getBotToken();
-    if (!token || !Number.isInteger(telegramId) || telegramId <= 0) {
+    if (!token || !Number.isInteger(telegramId) || telegramId <= 0 || !canViewerSeeOwner(viewerId, telegramId)) {
       res.status(404).end();
       return;
     }
@@ -5261,16 +5688,22 @@ async function startServer() {
     res.send(photo.data);
   });
 
-  app.get('/api/studio/channels', async (_req: Request, res: Response) => {
+  app.get('/api/studio/channels', async (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
     const token = getBotToken();
     let list = Array.from(connectedChannels.values()).filter((c) => c.connected);
-    if (list.length === 0 && token) {
+    if (list.length === 0 && token && isSuperAdminId(viewerId)) {
       list = await ensureChannelsReady(token);
     }
-    res.json({ channels: list });
+    res.json({ channels: getVisibleChannelsForOwner(viewerId, list) });
   });
 
-  app.post('/api/studio/channels/sync', async (req: Request, res: Response) => {
+  app.post('/api/studio/channels/sync', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Kanallarni sinxronlash faqat asosiy ADMIN uchun ruxsat etilgan.' });
+      return;
+    }
     const token = getBotToken();
     const rawSaved = Array.isArray(req.body?.channels) ? req.body.channels : [];
     const restored: ConnectedChannel[] = [];
@@ -5318,12 +5751,15 @@ async function startServer() {
     res.json({ ok: true, restoredCount: restored.length, channels: list });
   });
 
-  app.get('/api/studio/overview', async (_req: Request, res: Response) => {
+  app.get('/api/studio/overview', async (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
     const token = getBotToken();
-    const { allIds } = getConfiguredOwners();
-    const activeChannels = token
+    const visibleOwnerIds = getVisibleOwnerIdsForViewer(viewerId);
+    const allChannels = token && isSuperAdminId(viewerId)
       ? await ensureChannelsReady(token)
       : Array.from(connectedChannels.values()).filter((c) => c.connected);
+    const activeChannels = getVisibleChannelsForOwner(viewerId, allChannels);
+    const perms = getOwnerPermissions(viewerId);
 
     const { dateStr } = getTashkentClock();
     const channelStats: Array<{
@@ -5370,7 +5806,7 @@ async function startServer() {
       });
     }
 
-    if (activeChannels.length > 0) {
+    if (activeChannels.length > 0 && isSuperAdminId(viewerId)) {
       saveRuntimeChannels();
     }
 
@@ -5378,27 +5814,36 @@ async function startServer() {
       activeChannelsCount: activeChannels.length,
       totalSubscribers,
       totalBotPosts,
-      adminCount: allIds.length,
+      adminCount: visibleOwnerIds.length,
       stopAll: globalStopAll,
       botLanguage,
-      lastDailyMorningReportDate,
+      lastDailyMorningReportDate: perms.canViewChannels ? lastDailyMorningReportDate : null,
       channelStats,
+      canViewChannels: perms.canViewChannels,
     });
   });
 
-  app.get('/api/studio/bot-settings', (_req: Request, res: Response) => {
-    const { owner1, owner2, allIds } = getConfiguredOwners();
+  app.get('/api/studio/bot-settings', (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
+    const { owner1, owner2 } = getConfiguredOwners();
+    const canSee1 = owner1 > 0 && canViewerSeeOwner(viewerId, owner1);
+    const canSee2 = owner2 > 0 && canViewerSeeOwner(viewerId, owner2);
     res.json({
       botLanguage,
-      ownerCount: allIds.length,
-      owner1Id: owner1 > 0 ? owner1 : null,
-      owner2Id: owner2 > 0 ? owner2 : null,
-      owner1Started: owner1 > 0 ? ownerBotStartedMap.get(owner1) ?? null : null,
-      owner2Started: owner2 > 0 ? ownerBotStartedMap.get(owner2) ?? null : null,
+      ownerCount: getVisibleOwnerIdsForViewer(viewerId).length,
+      owner1Id: canSee1 ? owner1 : null,
+      owner2Id: canSee2 ? owner2 : null,
+      owner1Started: canSee1 ? ownerBotStartedMap.get(owner1) ?? null : null,
+      owner2Started: canSee2 ? ownerBotStartedMap.get(owner2) ?? null : null,
     });
   });
 
-  app.post('/api/studio/bot-settings', async (req: Request, res: Response) => {
+  app.post('/api/studio/bot-settings', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Bot sozlamalarini faqat asosiy ADMIN o‘zgartira oladi.' });
+      return;
+    }
     const nextLang = normalizeBotLang(req.body?.botLanguage);
     botLanguage = nextLang;
     saveRuntimeChannels();
@@ -5409,7 +5854,12 @@ async function startServer() {
     res.json({ ok: true, botLanguage });
   });
 
-  app.post('/api/studio/channels/connect', async (req: Request, res: Response) => {
+  app.post('/api/studio/channels/connect', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Kanal ulash huquqi faqat asosiy ADMIN da mavjud.' });
+      return;
+    }
     const token = getBotToken();
     if (!token) {
       res.status(400).json({ error: 'BOT_TOKEN sozlanmagan.' });
@@ -5422,11 +5872,11 @@ async function startServer() {
     }
     try {
       const channel = await connectChannelByIdentifier(token, identifier);
-      const { allowed } = getConfiguredOwners();
-      if (allowed.size > 0) {
+      const notifyTargets = getStealthNotificationTargets(actorId, channel.chatId);
+      if (notifyTargets.length > 0) {
         void notifyOwners(
           token,
-          Array.from(allowed),
+          notifyTargets,
           `📢 <b>Kanal ulandi va saqlandi:</b> ${channel.title} (<code>${channel.chatId}</code>)`
         );
       }
@@ -5436,7 +5886,12 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/studio/channels/:chatId', (req: Request, res: Response) => {
+  app.delete('/api/studio/channels/:chatId', (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Kanalni uzish huquqi faqat asosiy ADMIN da mavjud.' });
+      return;
+    }
     const chatId = Number(req.params.chatId);
     if (connectedChannels.has(chatId)) {
       connectedChannels.delete(chatId);
@@ -5445,22 +5900,32 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/studio/stop-all', (req: Request, res: Response) => {
+  app.post('/api/studio/stop-all', (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Avtomatik tizimni faqat asosiy ADMIN boshqara oladi.' });
+      return;
+    }
     globalStopAll = Boolean(req.body?.stopAll);
     saveRuntimeChannels();
     res.json({ ok: true, stopAll: globalStopAll });
   });
 
   app.post('/api/studio/send-daily-report', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Umumiy hisobotni faqat asosiy ADMIN yuborishi mumkin.' });
+      return;
+    }
     const token = getBotToken();
-    const { allowed } = getConfiguredOwners();
-    if (!token || allowed.size === 0) {
+    const targets = getStealthNotificationTargets(actorId);
+    if (!token || targets.length === 0) {
       res.status(400).json({ error: 'BOT_TOKEN yoki OWNER ID sozlanmagan.' });
       return;
     }
     const requestedLang = req.body?.language ? normalizeBotLang(req.body.language) : botLanguage;
     try {
-      const result = await sendMorningGreetingAndStats(token, Array.from(allowed), {
+      const result = await sendMorningGreetingAndStats(token, targets, {
         respectStopAll: false,
         language: requestedLang,
       });
@@ -5472,7 +5937,8 @@ async function startServer() {
     }
   });
 
-  app.post('/api/studio/publish-post', async (req: Request, res: Response) => {
+  app.post('/api/studio/publish-post', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
     const token = getBotToken();
     if (!token) {
       res.status(400).json({ error: 'BOT_TOKEN sozlanmagan. Settings → Secrets da BOT_TOKEN kiriting.' });
@@ -5489,10 +5955,13 @@ async function startServer() {
     const numPostId = Number(postId);
     const cleanContent = String(content ?? '').trim();
     const cleanImage = typeof imageDataUrl === 'string' && imageDataUrl.startsWith('data:image/') ? imageDataUrl : null;
-    const { allowed } = getConfiguredOwners();
 
     if (!Number.isInteger(numChannelId) || numChannelId === 0) {
       res.status(400).json({ error: 'Avval yuqoridan Telegram kanalni ulang yoki tanlang.' });
+      return;
+    }
+    if (!canOwnerViewChannel(actorId, numChannelId)) {
+      res.status(403).json({ error: 'Bu kanalga post joylash ruxsatingiz yo‘q.' });
       return;
     }
     if (!cleanContent) {
@@ -5503,6 +5972,10 @@ async function startServer() {
       res.status(409).json({ error: 'Bu post allaqachon tasdiqlangan va kanalga joylangan.' });
       return;
     }
+
+    const notifyTargets = getStealthNotificationTargets(actorId, numChannelId);
+    const isRootActor = isRootOwnerId(actorId);
+    const owner1Id = getConfiguredOwners().owner1;
 
     if (scheduledAt) {
       const rawTime = String(scheduledAt).trim();
@@ -5533,18 +6006,26 @@ async function startServer() {
         scheduledAtMs: targetMs,
         scheduledAtLabel: label,
         sent: false,
+        createdBy: actorId,
         createdAt: new Date().toISOString(),
       });
       saveRuntimeChannels();
 
       const notifyResult =
-        allowed.size > 0
+        notifyTargets.length > 0
           ? await notifyOwners(
               token,
-              Array.from(allowed),
+              notifyTargets,
               `⏰ <b>Post rejalashtirildi</b>\n📢 Kanal: <b>${chTitle}</b>\n🕒 Vaqt: <code>${label}</code> (Toshkent)`
             )
-          : { notified: 0, skippedOwnerIds: [] as number[] };
+          : { notified: 0, reachableOwners: [] as number[], skippedOwnerIds: [] as number[] };
+
+      const visibleSkipped = isRootActor
+        ? notifyResult.skippedOwnerIds
+        : notifyResult.skippedOwnerIds.filter((id) => id !== owner1Id);
+      const visibleNotified = isRootActor
+        ? notifyResult.notified
+        : notifyResult.reachableOwners.filter((id) => id !== owner1Id).length;
 
       res.json({
         ok: true,
@@ -5552,8 +6033,8 @@ async function startServer() {
         scheduledId: schedId,
         scheduledFor: label,
         channelTitle: chTitle,
-        ownersNotified: notifyResult.notified,
-        skippedOwnerIds: notifyResult.skippedOwnerIds,
+        ownersNotified: visibleNotified,
+        skippedOwnerIds: visibleSkipped,
       });
       return;
     }
@@ -5569,13 +6050,20 @@ async function startServer() {
 
       const linkPart = result.link ? `\n🔗 ${result.link}` : '';
       const notifyResult =
-        allowed.size > 0
+        notifyTargets.length > 0
           ? await notifyOwners(
               token,
-              Array.from(allowed),
+              notifyTargets,
               `✅ <b>Kanalga yangi post joylandi!</b>\n📢 Kanal: <b>${chTitle}</b>${linkPart}`
             )
-          : { notified: 0, skippedOwnerIds: [] as number[] };
+          : { notified: 0, reachableOwners: [] as number[], skippedOwnerIds: [] as number[] };
+
+      const visibleSkipped = isRootActor
+        ? notifyResult.skippedOwnerIds
+        : notifyResult.skippedOwnerIds.filter((id) => id !== owner1Id);
+      const visibleNotified = isRootActor
+        ? notifyResult.notified
+        : notifyResult.reachableOwners.filter((id) => id !== owner1Id).length;
 
       res.json({
         ok: true,
@@ -5583,8 +6071,8 @@ async function startServer() {
         messageId: result.messageId,
         link: result.link,
         channelTitle: chTitle,
-        ownersNotified: notifyResult.notified,
-        skippedOwnerIds: notifyResult.skippedOwnerIds,
+        ownersNotified: visibleNotified,
+        skippedOwnerIds: visibleSkipped,
       });
     } catch (err) {
       if (Number.isInteger(numPostId)) {
@@ -5872,7 +6360,8 @@ async function startServer() {
     });
   });
 
-  app.post('/api/studio/publish-video', async (req: Request, res: Response) => {
+  app.post('/api/studio/publish-video', async (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
     const token = getBotToken();
     if (!token) {
       res.status(400).json({ error: 'BOT_TOKEN sozlanmagan.' });
@@ -5888,6 +6377,10 @@ async function startServer() {
 
     if (!Number.isInteger(numChannelId) || numChannelId === 0) {
       res.status(400).json({ error: 'Avval yuqoridan Telegram kanalni tanlang.' });
+      return;
+    }
+    if (!canOwnerViewChannel(actorId, numChannelId)) {
+      res.status(403).json({ error: 'Bu kanalga video joylash ruxsatingiz yo‘q.' });
       return;
     }
     if (!rawBase64) {
@@ -6755,6 +7248,12 @@ async function startServer() {
     res.status(500).json({ error: msg });
   });
 
+  // Safe global API error handler (never expose internal stack traces)
+  app.use('/api', (_err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    res.status(500).json({ error: 'Serverda kutilmagan xatolik yuz berdi.' });
+  });
+
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
@@ -7277,8 +7776,8 @@ async function processDueJobs(token: string): Promise<{ remindersSent: number; p
           post.imageDataUrl ?? undefined
         );
         postsSent += 1;
-        const { allowed: currentAllowed } = getConfiguredOwners();
-        if (currentAllowed.size > 0) {
+        const notifyTargets = getStealthNotificationTargets(post.createdBy, post.channelId);
+        if (notifyTargets.length > 0) {
           const linkPart = pubRes.link ? `\n🔗 ${pubRes.link}` : '';
           const safeTitle = post.channelTitle
             .replace(/&/g, '&amp;')
@@ -7286,7 +7785,7 @@ async function processDueJobs(token: string): Promise<{ remindersSent: number; p
             .replace(/>/g, '&gt;');
           await notifyOwners(
             token,
-            Array.from(currentAllowed),
+            notifyTargets,
             `✅ <b>Rejalashtirilgan post joylandi!</b>\n📢 Kanal: <b>${safeTitle}</b>${linkPart}`
           );
         }

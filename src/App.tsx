@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AdminSitePanel } from './components/AdminSitePanel';
 import { ArchitectureView } from './components/ArchitectureView';
+import { ChannelsHomeView } from './components/ChannelsHomeView';
 import { CodebaseExplorer } from './components/CodebaseExplorer';
 import { HomeShowcaseView } from './components/HomeShowcaseView';
 import { InteractiveConsole } from './components/InteractiveConsole';
@@ -55,7 +56,7 @@ interface TelegramWebAppWindow extends Window {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [showLoginGate, setShowLoginGate] = useState<boolean>(false);
   const [requestedFile, setRequestedFile] = useState<string>('app/main.py');
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -159,6 +160,23 @@ export default function App() {
     },
     [handleAuthExpired]
   );
+
+  const handleThemeChange = useCallback((mode: 'light' | 'dark') => {
+    const nextDark = mode === 'dark';
+    setDarkMode(nextDark);
+    document.documentElement.classList.toggle('dark', nextDark);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleRefreshStats = useCallback(() => {
+    if (authToken) {
+      void fetchStudioSiteConfig(authToken);
+    }
+  }, [authToken, fetchStudioSiteConfig]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -338,7 +356,7 @@ export default function App() {
               setAuthToken(token);
               setAuthUser(user);
               setShowLoginGate(false);
-              setActiveTab('chat');
+              setActiveTab('home');
               setTelegramDeniedError(null);
               if (user.fullName) setTgUserName(user.fullName);
             }}
@@ -668,13 +686,13 @@ export default function App() {
           )}
 
           {activeTab === 'home' && (
-            <HomeShowcaseView
+            <ChannelsHomeView
               lang={lang}
-              siteConfig={siteConfig}
-              authUser={authUser}
-              stats={siteStats}
-              statsLoading={siteStatsLoading}
-              onNavigate={(nextTab) => setActiveTab(nextTab)}
+              authToken={authToken}
+              accent={siteConfig.design.accent}
+              onAuthExpired={handleAuthExpired}
+              onOpenStudio={() => setActiveTab('console')}
+              onOpenChat={() => setActiveTab('chat')}
             />
           )}
           {activeTab === 'chat' && (
@@ -706,13 +724,20 @@ export default function App() {
               stats={siteStats}
               statsLoading={siteStatsLoading}
               ownersVersion={ownersVersion}
+              darkMode={darkMode}
+              isSuperAdmin={Boolean(
+                siteStats?.currentUserIsSuperAdmin ??
+                  authUser.isSuperAdmin ??
+                  authUser.source === 'env'
+              )}
+              onThemeChange={handleThemeChange}
               onSiteConfigUpdated={(nextCfg, nextStats) => {
                 setSiteConfig(nextCfg);
                 if (nextStats) setSiteStats(nextStats);
               }}
               onOwnersUpdated={() => setOwnersVersion((v) => v + 1)}
               onAuthExpired={handleAuthExpired}
-              onRefreshStats={() => void fetchStudioSiteConfig(authToken)}
+              onRefreshStats={handleRefreshStats}
             />
           )}
           {activeTab === 'codebase' && (

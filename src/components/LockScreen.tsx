@@ -20,6 +20,13 @@ export interface AuthOwnerProfile {
   role: 'owner1' | 'owner2' | 'owner' | 'stranger';
   authorized: boolean;
   source?: 'env' | 'added';
+  isSuperAdmin?: boolean;
+  isRootOwner?: boolean;
+  canViewChannels?: boolean;
+  permissions?: {
+    canViewChannels: boolean;
+    allowedChannelIds: number[];
+  };
   fullName: string | null;
   username: string | null;
   bio: string | null;
