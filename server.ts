@@ -14,6 +14,7 @@ import JSZip from 'jszip';
 const execFileAsync = promisify(execFile);
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
+import ffmpegStaticPath from 'ffmpeg-static';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import { createChannelStatsChartPng, type ChartPoint } from './serverCharts.ts';
 
@@ -1651,6 +1652,386 @@ function readLastDailyReportDateFromDisk(): string | null {
   return lastDailyMorningReportDate;
 }
 
+type ServerSiteAccent = 'blue' | 'indigo' | 'emerald' | 'rose' | 'amber';
+
+interface ServerAiTopicItem {
+  id: string;
+  title: string;
+  shortLabel: string;
+  summary: string;
+  details: string;
+  examples: string[];
+}
+
+interface ServerAdvantageItem {
+  title: string;
+  description: string;
+}
+
+interface ServerSiteConfig {
+  login: {
+    badgeText: string;
+    title: string;
+    subtitle: string;
+    pricingTitle: string;
+    priceLabel: string;
+    phoneLabel: string;
+    phoneNumber: string;
+    includesTitle: string;
+    features: string[];
+    imageDataUrl: string | null;
+    showLoginFeatures: boolean;
+  };
+  home: {
+    heroTitle: string;
+    heroSubtitle: string;
+    heroCtaLabel: string;
+    heroSecondaryLabel: string;
+    aboutHeading: string;
+    aboutSubheading: string;
+    advantages: ServerAdvantageItem[];
+  };
+  aiTopics: ServerAiTopicItem[];
+  design: {
+    accent: ServerSiteAccent;
+    animationsEnabled: boolean;
+    cursorEffectEnabled: boolean;
+    defaultTheme: 'light' | 'dark';
+  };
+  updatedAt: string | null;
+}
+
+const DEFAULT_SERVER_SITE_CONFIG: ServerSiteConfig = {
+  login: {
+    badgeText: 'Ruxsat yo‘q · Yopiq tizim',
+    title: 'Kirish huquqiga ega emassiz',
+    subtitle:
+      'Ushbu sayt va Telegram bot begonalar uchun mutlaqo yopilgan. Kirish faqat tasdiqlangan ADMIN larga ruxsat etilgan.',
+    pricingTitle: 'Admin bo‘lish va kirish huquqini olish',
+    priceLabel: 'Admin huquqi: 100 000 so‘m',
+    phoneLabel: 'To‘lov va ulanish uchun telefon qiling:',
+    phoneNumber: '+998 91 070 73 38',
+    includesTitle: '100 000 so‘m ichiga nimalar kiradi:',
+    features: [
+      'AI Suhbatdosh — O‘zbek, rus va ingliz tillarida shaxsiy yordamchi (sayt va Telegram botda)',
+      'AI Kontent Generator va Rasmlar — kanalingiz mavzusiga mos tayyor postlar va rasmlar yaratish',
+      'Kanalni Avtomatik Boshqarish — postlarni tahrirlash, vaqt belgilash va bir tugmada joylash',
+      'Har kuni soat 07:00 Hisobot va PNG Grafik — obunachilar statistikasi va tonggi xabarnoma',
+      'Sayt va Telegram Mini Ilovaga To‘liq Kirish — ID ingiz tasdiqlangan ADMIN ro‘yxatiga qo‘shiladi',
+    ],
+    imageDataUrl: null,
+    showLoginFeatures: true,
+  },
+  home: {
+    heroTitle: 'Telegram kanallar va AI kontent uchun yagona boshqaruv markazi',
+    heroSubtitle:
+      'Sun’iy intellekt yordamida matn yozish, rasm va 9:16 videolar tayyorlash, ovozli suhbat va Telegram bot avtomatizatsiyasi — barchasi bitta tezkor, himoyalangan tizimda.',
+    heroCtaLabel: 'AI Studio va Suhbatni ochish',
+    heroSecondaryLabel: 'AI haqida batafsil',
+    aboutHeading: 'Sun’iy intellekt nima va u qanday ishlaydi?',
+    aboutSubheading:
+      'Murakkab texnologiyani oddiy tilda tushunib oling va har kuni biznesingiz, o‘qishingiz hamda ijodingizda unumli foydalaning.',
+    advantages: [
+      {
+        title: 'Vaqt tejalishi',
+        description: 'So‘rovdan tayyor post, rasm yoki 9:16 Reels videoga qadar atigi bir necha soniya.',
+      },
+      {
+        title: 'Yopiq xavfsizlik',
+        description: 'Har bir sessiya serverda tekshiriladi va 30 kun davomida ishonchli saqlanadi.',
+      },
+      {
+        title: 'Sof o‘zbek tili',
+        description: 'Matnlar va jonli AI ovoz (Madina & Sardor) tabiiy, tushunarli o‘zbek tilida ishlaydi.',
+      },
+      {
+        title: 'Bitta ekotizim',
+        description: 'Veb sayt, Telegram Mini App va Telegram bot yagona ma’lumotlar bazasida ishlaydi.',
+      },
+    ],
+  },
+  aiTopics: [
+    {
+      id: 'what-is-ai',
+      title: 'Sun’iy intellekt (AI) nima?',
+      shortLabel: 'AI nima?',
+      summary:
+        'Inson tafakkuriga o‘xshash tahlil, tushunish, yaratish va qaror qabul qilish qobiliyatiga ega zamonaviy dasturiy tizim.',
+      details:
+        'Sun’iy intellekt katta hajmdagi matn, rasm, ovoz va raqamlarni o‘rganib, inson bilan tabiiy tilda muloqot qiladi. U takroriy ishlarni avtomatlashtiradi va ijodiy hamda tahliliy vazifalarda tezkor yordamchi bo‘lib xizmat qiladi.',
+      examples: [
+        'Biznesingiz uchun kunlik post va g‘oyalar rejasini tuzadi',
+        'Rasmga qarab mahsulotni aniqlab, sotuvchi tavsif yozadi',
+        'Ovozli buyruqlarni tushunib, kanalni boshqaradi',
+      ],
+    },
+    {
+      id: 'how-ai-works',
+      title: 'AI qanday ishlaydi?',
+      shortLabel: 'Qanday ishlaydi',
+      summary:
+        'Neyron tarmoqlar so‘rov mazmunini kontekst bo‘yicha tahlil qilib, eng aniq va foydali javobni bosqichma-bosqich tuzadi.',
+      details:
+        'Siz savol yoki buyruq yuborganingizda, model matnni ma’no birliklariga ajratadi, oldingi suhbat konteksti bilan solishtiradi va eng mos tuzilmada javob, kod yoki kontent yaratadi. Natija qanchalik aniq bo‘lishi siz bergan maqsad va izohga bog‘liq.',
+      examples: [
+        'Savol → Kontekst tahlili → Aniq reja yoki tayyor javob',
+        'Mahsulot rasmi → Vizual tahlil → Sarlavha, matn va chaqiruv',
+        'Ovozli xabar → Matnga aylantirish → Telegram buyruq ijrosi',
+      ],
+    },
+    {
+      id: 'writing',
+      title: 'Matn yozish va tahrirlash',
+      shortLabel: 'Matn va post',
+      summary:
+        'Telegram postlar, reklama matnlari, maqolalar, xatlar va sotuvchi tavsiflarni soniyalarda yozib beradi va tahrirlaydi.',
+      details:
+        'AI o‘zbek, rus va ingliz tillarida grammatik toza, o‘quvchiga qiziq va harakatga undaydigan matnlar tayyorlaydi. Shuningdek mavjud matningizni qisqartiradi, rasmiylashtiradi yoki reklama uslubiga moslashtiradi.',
+      examples: [
+        '«Yangi tortlar to‘plami haqida qisqa sotuvchi post yoz»',
+        '«Ushbu matnni yanada ishonarli va chiroyli tahrirla»',
+        '«Postni rus va ingliz tillariga ham moslab tarjima qil»',
+      ],
+    },
+    {
+      id: 'qa',
+      title: 'Savollarga aniq javob berish',
+      shortLabel: 'Savol-javob',
+      summary:
+        'Biznes, marketing, texnologiya va kundalik masalalar bo‘yicha tezkor, tuzilgan va tushunarli javoblar.',
+      details:
+        'Murakkab mavzularni bir necha daqiqada qadam-baqadam tushuntirib beradi. Jonli ovozli suhbat orqali yozmasdan ham savol berish va tabiiy o‘zbek ovozida javob eshitish mumkin.',
+      examples: [
+        '«Telegram kanal obunachilarini qanday organik oshirsa bo‘ladi?»',
+        '«Mijoz e’tiroziga muloyim javob matnini tayyorla»',
+        '«Reels videosining dastlabki 3 soniyasida qanday sarlavha qo‘yay?»',
+      ],
+    },
+    {
+      id: 'coding',
+      title: 'Dasturlashda yordam berish',
+      shortLabel: 'Dasturlash',
+      summary:
+        'Kod yozish, xatolarni topish, algoritm tushuntirish va loyihani tezroq rivojlantirishda amaliy ko‘mak.',
+      details:
+        'Python, TypeScript, React, SQL, Bot API va boshqa ko‘plab texnologiyalar bo‘yicha tayyor namunalar tuzadi, murakkab xatolarning sababini izohlaydi va xavfsiz yechimlar taklif qiladi.',
+      examples: [
+        '«Ushbu Python funksiyadagi xatoni topib, tuzatib ber»',
+        '«SQL so‘rovini tezroq ishlashi uchun optimallashtir»',
+        '«Telegram bot uchun inline tugmalar namunasini yoz»',
+      ],
+    },
+    {
+      id: 'analytics',
+      title: 'Ma’lumotlarni tahlil qilish',
+      shortLabel: 'Tahlil',
+      summary:
+        'Raqamlar, statistika va hisobotlardan muhim xulosalarni ajratib, aniq qarorlar qabul qilishga yordam beradi.',
+      details:
+        'Kanal o‘sishi, postlar faolligi, eng ko‘p natija bergan mavzular va vaqtlarni tahlil qilib, keyingi haftalik kontent strategiyasini tavsiya etadi. Har kuni ertalabki avtomatik PNG grafikli hisobotlar bilan birga ishlaydi.',
+      examples: [
+        '«Qaysi turdagi postlar ko‘proq faollik keltirmoqda?»',
+        '«Oxirgi 30 kunlik o‘sish tendensiyasini qisqa xulosa qil»',
+        '«Keyingi hafta uchun eng maqbul nashr vaqtlarini belgilab ber»',
+      ],
+    },
+    {
+      id: 'education',
+      title: 'Ta’lim va o‘rganishda yordam',
+      shortLabel: 'Ta’lim',
+      summary:
+        'Yangi ko‘nikmalar, chet tillari va murakkab fanlarni shaxsiy repetitor kabi oddiy tilda o‘rgatadi.',
+      details:
+        'Har bir mavzuni boshlang‘ichdan chuqur darajagacha tushuntiradi, test savollari va amaliy mashqlar tuzadi. Foydalanuvchi tezligiga moslashib, tushunarsiz joylarni boshqacha misollar bilan qayta izohlaydi.',
+      examples: [
+        '«SMM asoslarini 5 ta oddiy bosqichda tushuntirib ber»',
+        '«Ingliz tilida biznes yozishmalar uchun mashq savollari tuz»',
+        '«Mavzu bo‘yicha 10 ta tezkor savol-javob tayyorla»',
+      ],
+    },
+    {
+      id: 'creativity',
+      title: 'Ijodiy g‘oyalar va kelajak imkoniyatlari',
+      shortLabel: 'Ijod & Kelajak',
+      summary:
+        'Brend nomlari, video ssenariylar, aksiyalar va kelajakda biznesni to‘liq avtomatlashtiradigan aqlli tizimlar.',
+      details:
+        'AI nafaqat bugungi kontentni tezlashtiradi, balki yangi g‘oyalar, mahsulot taqdimotlari va mijozlar bilan uzluksiz muloqot tizimlarini yaratishga yo‘l ochadi. Yaqin kelajakda shaxsiy AI agentlar rejalashtirish, tahlil va dizaynni yanada mustaqil bajaradi.',
+      examples: [
+        '«Chegirma aksiyasi uchun 5 ta noodatiy sarlavha o‘ylab top»',
+        '«15 soniyali Reels videosi uchun ssenariy va chaqiruv tuz»',
+        '«Yangi mahsulotni kanalga tanishtirish strategiyasini yarat»',
+      ],
+    },
+  ],
+  design: {
+    accent: 'blue',
+    animationsEnabled: true,
+    cursorEffectEnabled: true,
+    defaultTheme: 'light',
+  },
+  updatedAt: null,
+};
+
+function cloneServerSiteConfig(cfg: ServerSiteConfig): ServerSiteConfig {
+  return {
+    login: { ...cfg.login, features: [...cfg.login.features] },
+    home: {
+      ...cfg.home,
+      advantages: cfg.home.advantages.map((a) => ({ ...a })),
+    },
+    aiTopics: cfg.aiTopics.map((t) => ({ ...t, examples: [...t.examples] })),
+    design: { ...cfg.design },
+    updatedAt: cfg.updatedAt,
+  };
+}
+
+let siteConfig: ServerSiteConfig = cloneServerSiteConfig(DEFAULT_SERVER_SITE_CONFIG);
+
+const ALLOWED_ACCENTS = new Set<ServerSiteAccent>(['blue', 'indigo', 'emerald', 'rose', 'amber']);
+const SAFE_LOGIN_IMAGE_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_LOGIN_IMAGE_LEN = 1_450_000;
+
+function sanitizeCmsString(val: unknown, fallback: string, maxLen: number): string {
+  if (typeof val !== 'string') return fallback;
+  const cleaned = val.trim().slice(0, maxLen);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function sanitizeLoginImageDataUrl(val: unknown, existing: string | null): string | null {
+  if (val === null || val === '') return null;
+  if (typeof val !== 'string') return existing;
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > MAX_LOGIN_IMAGE_LEN) return existing;
+  if (!SAFE_LOGIN_IMAGE_RE.test(trimmed)) return existing;
+  return trimmed;
+}
+
+function sanitizeSiteConfig(input: unknown, fallback: ServerSiteConfig): ServerSiteConfig {
+  const base = cloneServerSiteConfig(fallback);
+  if (!input || typeof input !== 'object') return base;
+  const obj = input as Record<string, unknown>;
+
+  if (obj.login && typeof obj.login === 'object') {
+    const l = obj.login as Record<string, unknown>;
+    base.login.badgeText = sanitizeCmsString(l.badgeText, base.login.badgeText, 80);
+    base.login.title = sanitizeCmsString(l.title, base.login.title, 120);
+    base.login.subtitle = sanitizeCmsString(l.subtitle, base.login.subtitle, 400);
+    base.login.pricingTitle = sanitizeCmsString(l.pricingTitle, base.login.pricingTitle, 120);
+    base.login.priceLabel = sanitizeCmsString(l.priceLabel, base.login.priceLabel, 80);
+    base.login.phoneLabel = sanitizeCmsString(l.phoneLabel, base.login.phoneLabel, 120);
+    base.login.phoneNumber = sanitizeCmsString(l.phoneNumber, base.login.phoneNumber, 40);
+    base.login.includesTitle = sanitizeCmsString(l.includesTitle, base.login.includesTitle, 120);
+    if (typeof l.showLoginFeatures === 'boolean') {
+      base.login.showLoginFeatures = l.showLoginFeatures;
+    }
+    if (Array.isArray(l.features)) {
+      const cleanedFeatures = l.features
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim().slice(0, 240))
+        .filter(Boolean)
+        .slice(0, 10);
+      if (cleanedFeatures.length > 0) base.login.features = cleanedFeatures;
+    }
+    if ('imageDataUrl' in l) {
+      base.login.imageDataUrl = sanitizeLoginImageDataUrl(l.imageDataUrl, base.login.imageDataUrl);
+    }
+  }
+
+  if (obj.home && typeof obj.home === 'object') {
+    const h = obj.home as Record<string, unknown>;
+    base.home.heroTitle = sanitizeCmsString(h.heroTitle, base.home.heroTitle, 160);
+    base.home.heroSubtitle = sanitizeCmsString(h.heroSubtitle, base.home.heroSubtitle, 480);
+    base.home.heroCtaLabel = sanitizeCmsString(h.heroCtaLabel, base.home.heroCtaLabel, 60);
+    base.home.heroSecondaryLabel = sanitizeCmsString(h.heroSecondaryLabel, base.home.heroSecondaryLabel, 60);
+    base.home.aboutHeading = sanitizeCmsString(h.aboutHeading, base.home.aboutHeading, 140);
+    base.home.aboutSubheading = sanitizeCmsString(h.aboutSubheading, base.home.aboutSubheading, 320);
+    if (Array.isArray(h.advantages)) {
+      const cleanedAdv = h.advantages
+        .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+        .map((a) => ({
+          title: sanitizeCmsString(a.title, '', 80),
+          description: sanitizeCmsString(a.description, '', 260),
+        }))
+        .filter((a) => a.title && a.description)
+        .slice(0, 6);
+      if (cleanedAdv.length > 0) base.home.advantages = cleanedAdv;
+    }
+  }
+
+  if (Array.isArray(obj.aiTopics)) {
+    const cleanedTopics = obj.aiTopics
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item, idx) => {
+        const defaultTopic = DEFAULT_SERVER_SITE_CONFIG.aiTopics[idx];
+        const rawId = typeof item.id === 'string' ? item.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) : '';
+        const examples = Array.isArray(item.examples)
+          ? item.examples
+              .filter((e): e is string => typeof e === 'string')
+              .map((e) => e.trim().slice(0, 180))
+              .filter(Boolean)
+              .slice(0, 6)
+          : defaultTopic?.examples ?? [];
+        return {
+          id: rawId || defaultTopic?.id || `topic-${idx + 1}`,
+          title: sanitizeCmsString(item.title, defaultTopic?.title || '', 120),
+          shortLabel: sanitizeCmsString(item.shortLabel, defaultTopic?.shortLabel || '', 32),
+          summary: sanitizeCmsString(item.summary, defaultTopic?.summary || '', 320),
+          details: sanitizeCmsString(item.details, defaultTopic?.details || '', 900),
+          examples: examples.length > 0 ? examples : defaultTopic?.examples ?? [],
+        };
+      })
+      .filter((t) => t.title && t.summary)
+      .slice(0, 12);
+    if (cleanedTopics.length > 0) base.aiTopics = cleanedTopics;
+  }
+
+  if (obj.design && typeof obj.design === 'object') {
+    const d = obj.design as Record<string, unknown>;
+    if (typeof d.accent === 'string' && ALLOWED_ACCENTS.has(d.accent as ServerSiteAccent)) {
+      base.design.accent = d.accent as ServerSiteAccent;
+    }
+    if (typeof d.animationsEnabled === 'boolean') {
+      base.design.animationsEnabled = d.animationsEnabled;
+    }
+    if (typeof d.cursorEffectEnabled === 'boolean') {
+      base.design.cursorEffectEnabled = d.cursorEffectEnabled;
+    }
+    if (d.defaultTheme === 'light' || d.defaultTheme === 'dark') {
+      base.design.defaultTheme = d.defaultTheme;
+    }
+  }
+
+  if (typeof obj.updatedAt === 'string' && obj.updatedAt.trim()) {
+    base.updatedAt = obj.updatedAt.trim().slice(0, 40);
+  }
+  return base;
+}
+
+function buildServerSiteStats() {
+  const now = Date.now();
+  const { allIds } = getConfiguredOwners();
+  let totalPublishedPosts = 0;
+  for (const cnt of channelPostCounts.values()) {
+    if (Number.isFinite(cnt) && cnt > 0) totalPublishedPosts += cnt;
+  }
+  const activeSessionsCount = Array.from(ownerSessions.values()).filter((s) => s.expiresAt > now).length;
+  const scheduledPostsCount = Array.from(scheduledPostItems.values()).filter((p) => !p.sent).length;
+  const remindersCount = Array.from(reminderItems.values()).filter((r) => !r.sent).length;
+  return {
+    channelsCount: connectedChannels.size,
+    totalPublishedPosts,
+    ownersCount: allIds.length,
+    activeSessionsCount,
+    scheduledPostsCount,
+    remindersCount,
+    globalStopAll,
+    botLanguage,
+    updatedAt: siteConfig.updatedAt,
+  };
+}
+
 function parseRuntimeStateObject(filePath: string): {
   channels?: ConnectedChannel[];
   statsHistory?: Record<string, ChartPoint[]>;
@@ -1668,6 +2049,7 @@ function parseRuntimeStateObject(filePath: string): {
   ownerHistories?: Record<string, Array<{ role: 'user' | 'assistant'; content: string }>>;
   reminders?: ReminderItem[];
   scheduledPosts?: ScheduledPostItem[];
+  siteConfig?: Partial<ServerSiteConfig>;
 } | null {
   try {
     if (!fs.existsSync(filePath)) return null;
@@ -1787,6 +2169,9 @@ function loadRuntimeChannels(): void {
         }
       }
     }
+    if (raw.siteConfig && typeof raw.siteConfig === 'object') {
+      siteConfig = sanitizeSiteConfig(raw.siteConfig, DEFAULT_SERVER_SITE_CONFIG);
+    }
   } catch {
     // Keep any already-loaded state intact
   }
@@ -1837,6 +2222,7 @@ function saveRuntimeChannels(): void {
       scheduledPosts: Array.from(scheduledPostItems.values())
         .filter((p) => !p.sent || now - p.scheduledAtMs < 3 * 24 * 60 * 60 * 1000)
         .slice(-100),
+      siteConfig,
     };
     if (!fs.existsSync(RUNTIME_DATA_DIR)) {
       fs.mkdirSync(RUNTIME_DATA_DIR, { recursive: true });
@@ -4394,6 +4780,11 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Public site configuration for Login Screen (no secrets, no stats, no owner IDs)
+  app.get('/api/public/site-config', (_req: Request, res: Response) => {
+    res.json({ siteConfig });
+  });
+
   // Public Authentication Endpoints (ONLY routes accessible while locked)
   app.get('/api/auth/status', async (req: Request, res: Response) => {
     const { allIds } = getConfiguredOwners();
@@ -4683,6 +5074,55 @@ async function startServer() {
       availableModels: chatModels.slice(0, 8),
       telegramBotActive: bridgeStatus.active,
       ownersConfigured: allIds.length,
+    });
+  });
+
+  app.get('/api/studio/site-config', (_req: Request, res: Response) => {
+    res.json({
+      siteConfig,
+      stats: buildServerSiteStats(),
+    });
+  });
+
+  app.post('/api/studio/site-config', (req: Request, res: Response) => {
+    const incoming = req.body?.siteConfig ?? req.body;
+    if (!incoming || typeof incoming !== 'object') {
+      res.status(400).json({ error: 'Sozlamalar ma’lumoti noto‘g‘ri.' });
+      return;
+    }
+    const rawLogin = (incoming as Record<string, unknown>).login;
+    if (rawLogin && typeof rawLogin === 'object') {
+      const img = (rawLogin as Record<string, unknown>).imageDataUrl;
+      if (typeof img === 'string' && img.trim().length > 0) {
+        if (img.trim().length > MAX_LOGIN_IMAGE_LEN) {
+          res.status(400).json({ error: 'Rasm hajmi juda katta (maksimum ~1 MB). Kichikroq rasm tanlang.' });
+          return;
+        }
+        if (!SAFE_LOGIN_IMAGE_RE.test(img.trim())) {
+          res.status(400).json({ error: 'Faqat JPG, PNG yoki WebP formatidagi rasmlar qabul qilinadi.' });
+          return;
+        }
+      }
+    }
+    const nextConfig = sanitizeSiteConfig(incoming, siteConfig);
+    nextConfig.updatedAt = new Date().toISOString();
+    siteConfig = nextConfig;
+    saveRuntimeChannels();
+    res.json({
+      ok: true,
+      siteConfig,
+      stats: buildServerSiteStats(),
+    });
+  });
+
+  app.post('/api/studio/site-config/reset', (_req: Request, res: Response) => {
+    siteConfig = cloneServerSiteConfig(DEFAULT_SERVER_SITE_CONFIG);
+    siteConfig.updatedAt = new Date().toISOString();
+    saveRuntimeChannels();
+    res.json({
+      ok: true,
+      siteConfig,
+      stats: buildServerSiteStats(),
     });
   });
 
@@ -5471,6 +5911,15 @@ async function startServer() {
       inputExt,
       Number.isFinite(fallbackDuration) && fallbackDuration > 0 ? Math.round(fallbackDuration) : undefined
     );
+    if (!transcoded.transcoded && transcoded.mimeType !== 'video/mp4') {
+      res.status(500).json({
+        error:
+          'Videoni Telegram uchun MP4 formatiga o‘girib bo‘lmadi' +
+          (transcoded.error ? ` (${transcoded.error})` : '') +
+          '. Serverda "npm install && npm run build" va Restart qiling.',
+      });
+      return;
+    }
 
     const htmlCaption = rawCaption ? formatTelegramHtml(rawCaption).slice(0, 1024) : '';
     const plainCaption = rawCaption ? stripAllHtmlTags(rawCaption).slice(0, 1024) : '';
@@ -6413,6 +6862,52 @@ function parseTashkentReminderInput(arg: string): { remindAtMs: number; label: s
   return null;
 }
 
+function resolveFfmpegBin(): string {
+  const candidates = [
+    process.env.FFMPEG_PATH?.trim() || '',
+    typeof ffmpegStaticPath === 'string' ? ffmpegStaticPath : '',
+    '/usr/bin/ffmpeg',
+    '/usr/local/bin/ffmpeg',
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    try {
+      if (fs.existsSync(bin)) return bin;
+    } catch {
+      // ignore
+    }
+  }
+  return 'ffmpeg';
+}
+
+async function probeMp4WithFfmpeg(
+  ffmpegBin: string,
+  filePath: string
+): Promise<{ width?: number; height?: number; duration?: number }> {
+  try {
+    await execFileAsync(ffmpegBin, ['-hide_banner', '-i', filePath], { timeout: 10_000 });
+    return {};
+  } catch (err) {
+    const stderr = String((err as { stderr?: string })?.stderr ?? '');
+    const durMatch = stderr.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
+    const dimMatch = stderr.match(/Video:[^\n]*?\b(\d{2,4})x(\d{2,4})\b/);
+    const out: { width?: number; height?: number; duration?: number } = {};
+    if (durMatch) {
+      const secs =
+        Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3]);
+      if (Number.isFinite(secs) && secs > 0) out.duration = Math.max(1, Math.round(secs));
+    }
+    if (dimMatch) {
+      const w = Number(dimMatch[1]);
+      const h = Number(dimMatch[2]);
+      if (w >= 64 && h >= 64) {
+        out.width = w;
+        out.height = h;
+      }
+    }
+    return out;
+  }
+}
+
 async function transcodeToTelegramMp4(
   inputBuf: Buffer,
   inputExt: 'mp4' | 'webm',
@@ -6426,7 +6921,9 @@ async function transcodeToTelegramMp4(
   height: number;
   duration: number;
   transcoded: boolean;
+  error?: string;
 }> {
+  const ffmpegBin = resolveFfmpegBin();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-vid-'));
   const inPath = path.join(tmpDir, `in.${inputExt}`);
   const outPath = path.join(tmpDir, 'out.mp4');
@@ -6435,17 +6932,35 @@ async function transcodeToTelegramMp4(
   try {
     fs.writeFileSync(inPath, inputBuf);
     await execFileAsync(
-      'ffmpeg',
+      ffmpegBin,
       [
         '-y',
+        '-fflags',
+        '+genpts',
+        '-err_detect',
+        'ignore_err',
         '-i',
         inPath,
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0?',
+        '-vsync',
+        '1',
+        '-r',
+        '30',
+        '-vf',
+        'scale=trunc(iw/2)*2:trunc(ih/2)*2',
         '-c:v',
         'libx264',
+        '-profile:v',
+        'baseline',
+        '-level',
+        '3.1',
         '-preset',
         'veryfast',
         '-crf',
-        '25',
+        '26',
         '-pix_fmt',
         'yuv420p',
         '-c:a',
@@ -6454,18 +6969,20 @@ async function transcodeToTelegramMp4(
         '128k',
         '-ar',
         '44100',
+        '-ac',
+        '2',
         '-movflags',
         '+faststart',
         outPath,
       ],
-      { timeout: 60_000 }
+      { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 }
     );
 
     const videoBuf = fs.readFileSync(outPath);
     let thumbBuf: Buffer | null = null;
     try {
       await execFileAsync(
-        'ffmpeg',
+        ffmpegBin,
         ['-y', '-ss', '0.5', '-i', outPath, '-vframes', '1', '-vf', 'scale=320:-2', '-q:v', '4', thumbPath],
         { timeout: 15_000 }
       );
@@ -6477,34 +6994,10 @@ async function transcodeToTelegramMp4(
     let width = 720;
     let height = 1280;
     let duration = fallbackDuration ?? 0;
-    try {
-      const { stdout } = await execFileAsync(
-        'ffprobe',
-        [
-          '-v',
-          'error',
-          '-select_streams',
-          'v:0',
-          '-show_entries',
-          'stream=width,height:format=duration',
-          '-of',
-          'json',
-          outPath,
-        ],
-        { timeout: 10_000 }
-      );
-      const info = JSON.parse(stdout) as {
-        streams?: Array<{ width?: number; height?: number }>;
-        format?: { duration?: string };
-      };
-      if (info.streams?.[0]?.width) width = Number(info.streams[0].width);
-      if (info.streams?.[0]?.height) height = Number(info.streams[0].height);
-      if (info.format?.duration && Number.isFinite(Number(info.format.duration))) {
-        duration = Math.max(1, Math.round(Number(info.format.duration)));
-      }
-    } catch {
-      // keep fallbacks
-    }
+    const probed = await probeMp4WithFfmpeg(ffmpegBin, outPath);
+    if (probed.width) width = probed.width;
+    if (probed.height) height = probed.height;
+    if (probed.duration) duration = probed.duration;
 
     return {
       videoBuf,
@@ -6517,7 +7010,8 @@ async function transcodeToTelegramMp4(
       transcoded: true,
     };
   } catch (err) {
-    console.warn('[VIDEO] ffmpeg transcode skipped/failed:', err instanceof Error ? err.message : err);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[VIDEO] ffmpeg (${ffmpegBin}) transcode failed:`, msg);
     return {
       videoBuf: inputBuf,
       thumbBuf: null,
@@ -6527,6 +7021,7 @@ async function transcodeToTelegramMp4(
       height: 1280,
       duration: fallbackDuration ?? 0,
       transcoded: false,
+      error: msg.slice(0, 180),
     };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

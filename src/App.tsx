@@ -1,15 +1,36 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Code2, Download, Layers, Lock, MessageSquare, Moon, Sun, TerminalSquare, UserPlus } from 'lucide-react';
+import {
+  Code2,
+  Download,
+  Home,
+  Layers,
+  Lock,
+  MessageSquare,
+  Moon,
+  Settings2,
+  Sun,
+  TerminalSquare,
+  UserPlus,
+} from 'lucide-react';
+import { AdminSitePanel } from './components/AdminSitePanel';
 import { ArchitectureView } from './components/ArchitectureView';
 import { CodebaseExplorer } from './components/CodebaseExplorer';
+import { HomeShowcaseView } from './components/HomeShowcaseView';
 import { InteractiveConsole } from './components/InteractiveConsole';
 import { LockScreen, type AuthOwnerProfile } from './components/LockScreen';
 import { OwnerManagerModal } from './components/OwnerManagerModal';
 import { WebChatView } from './components/WebChatView';
 import { I18N, type AppLang } from './i18n';
+import {
+  ACCENT_THEME_MAP,
+  DEFAULT_SITE_CONFIG,
+  type SiteConfig,
+  type SiteStats,
+} from './lib/siteConfig';
 
-type ActiveTab = 'chat' | 'console' | 'codebase' | 'architecture';
+type ActiveTab = 'home' | 'chat' | 'console' | 'admin' | 'codebase' | 'architecture';
 const SESSION_STORAGE_KEY = 'nexus_admin_session_token';
+const THEME_STORAGE_KEY = 'nexus_ui_theme';
 
 interface TelegramWebAppWindow extends Window {
   Telegram?: {
@@ -30,9 +51,18 @@ interface TelegramWebAppWindow extends Window {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [requestedFile, setRequestedFile] = useState<string>('app/main.py');
-  const [darkMode, setDarkMode] = useState<boolean>(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'dark') return true;
+      if (saved === 'light') return false;
+    } catch {
+      // Ignore storage errors
+    }
+    return false;
+  });
   const [tgUserName, setTgUserName] = useState<string | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthOwnerProfile | null>(null);
@@ -44,6 +74,9 @@ export default function App() {
   const [downloadingZip, setDownloadingZip] = useState<boolean>(false);
   const [ownerModalOpen, setOwnerModalOpen] = useState<boolean>(false);
   const [ownersVersion, setOwnersVersion] = useState<number>(0);
+  const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
+  const [siteStats, setSiteStats] = useState<SiteStats | null>(null);
+  const [siteStatsLoading, setSiteStatsLoading] = useState<boolean>(false);
   const [lang, setLang] = useState<AppLang>(() => {
     try {
       const saved = localStorage.getItem('nexus_ui_lang');
@@ -94,13 +127,68 @@ export default function App() {
     }
   }, []);
 
+  const fetchStudioSiteConfig = useCallback(
+    async (token: string) => {
+      setSiteStatsLoading(true);
+      try {
+        const res = await fetch('/api/studio/site-config', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          handleAuthExpired();
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          siteConfig?: SiteConfig;
+          stats?: SiteStats;
+        };
+        if (data.siteConfig) setSiteConfig(data.siteConfig);
+        if (data.stats) setSiteStats(data.stats);
+      } catch {
+        // Non-fatal
+      } finally {
+        setSiteStatsLoading(false);
+      }
+    },
+    [handleAuthExpired]
+  );
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+  }, [darkMode]);
+
   useEffect(() => {
     let active = true;
+    const hasSavedTheme = (() => {
+      try {
+        const s = localStorage.getItem(THEME_STORAGE_KEY);
+        return s === 'dark' || s === 'light';
+      } catch {
+        return false;
+      }
+    })();
+
+    fetch('/api/public/site-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { siteConfig?: SiteConfig } | null) => {
+        if (!active || !data?.siteConfig) return;
+        setSiteConfig(data.siteConfig);
+        if (!hasSavedTheme && data.siteConfig.design?.defaultTheme) {
+          const preferDark = data.siteConfig.design.defaultTheme === 'dark';
+          setDarkMode(preferDark);
+          document.documentElement.classList.toggle('dark', preferDark);
+        }
+      })
+      .catch(() => {
+        // Keep defaults on transient network issue
+      });
+
     const tg = (window as TelegramWebAppWindow).Telegram?.WebApp;
     if (tg) {
       tg.ready?.();
       tg.expand?.();
-      if (tg.colorScheme === 'dark') {
+      if (!hasSavedTheme && tg.colorScheme === 'dark') {
         setDarkMode(true);
         document.documentElement.classList.add('dark');
       }
@@ -190,13 +278,26 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (authToken) {
+      void fetchStudioSiteConfig(authToken);
+    }
+  }, [authToken, fetchStudioSiteConfig]);
+
   const toggleTheme = () => {
     const next = !darkMode;
     setDarkMode(next);
     document.documentElement.classList.toggle('dark', next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next ? 'dark' : 'light');
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   const t = I18N[lang];
+
+  const accent = ACCENT_THEME_MAP[siteConfig.design.accent] ?? ACCENT_THEME_MAP.blue;
 
   if (!authToken || !authUser) {
     return (
@@ -206,6 +307,7 @@ export default function App() {
         darkMode={darkMode}
         onToggleTheme={toggleTheme}
         t={t.lock}
+        siteConfig={siteConfig}
         checking={authChecking}
         bootstrapRequired={bootstrapRequired}
         hasBotToken={hasBotToken}
@@ -219,6 +321,7 @@ export default function App() {
           }
           setAuthToken(token);
           setAuthUser(user);
+          setActiveTab('home');
           setTelegramDeniedError(null);
           if (user.fullName) setTgUserName(user.fullName);
         }}
@@ -253,6 +356,12 @@ export default function App() {
   };
 
   const tabMeta: Record<ActiveTab, { label: string; shortLabel: string; title: string; subtitle: string }> = {
+    home: {
+      label: 'Bosh sahifa',
+      shortLabel: 'Bosh',
+      title: 'NEXUS AI MANAGER',
+      subtitle: 'Sun’iy intellekt, Telegram boshqaruvi va kontent studiyasi.',
+    },
     chat: {
       label: t.tabs.chat,
       shortLabel: t.tabs.chatShort,
@@ -264,6 +373,12 @@ export default function App() {
       shortLabel: t.tabs.consoleShort,
       title: t.tabs.consoleTitle,
       subtitle: t.tabs.consoleSubtitle,
+    },
+    admin: {
+      label: 'Admin Panel',
+      shortLabel: 'Admin',
+      title: 'Admin CMS va Sayt Boshqaruvi',
+      subtitle: 'Kirish rasmi, matnlar, AI qo‘llanmasi, dizayn, adminlar va jonli statistika.',
     },
     codebase: {
       label: t.tabs.codebase,
@@ -280,22 +395,34 @@ export default function App() {
   };
 
   const navItems: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
+    { id: 'home', label: 'Bosh sahifa', shortLabel: 'Bosh', icon: <Home className="w-4 h-4 shrink-0" /> },
     { id: 'chat', label: t.tabs.chat, shortLabel: t.tabs.chatShort, icon: <MessageSquare className="w-4 h-4 shrink-0" /> },
     { id: 'console', label: t.tabs.console, shortLabel: t.tabs.consoleShort, icon: <TerminalSquare className="w-4 h-4 shrink-0" /> },
+    { id: 'admin', label: 'Admin Panel', shortLabel: 'Admin', icon: <Settings2 className="w-4 h-4 shrink-0" /> },
     { id: 'codebase', label: t.tabs.codebase, shortLabel: t.tabs.codebaseShort, icon: <Code2 className="w-4 h-4 shrink-0" /> },
     { id: 'architecture', label: t.tabs.architecture, shortLabel: t.tabs.architectureShort, icon: <Layers className="w-4 h-4 shrink-0" /> },
   ];
 
+  const mobileNavItems = navItems.filter((item) => item.id !== 'architecture');
+
   return (
-    <div className="min-h-screen overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row">
+    <div
+      className={`min-h-screen overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row ${
+        siteConfig.design.animationsEnabled ? 'nexus-anim-enabled' : ''
+      }`}
+    >
       {/* Desktop Sidebar Navigation */}
       <aside className="hidden lg:flex w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-col justify-between">
         <div>
-          <div className="h-16 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center">
+          <button
+            type="button"
+            onClick={() => setActiveTab('home')}
+            className="w-full h-16 px-5 border-b border-slate-200 dark:border-slate-800 flex items-center text-left hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+          >
             <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
               NEXUS AI MANAGER
             </span>
-          </div>
+          </button>
 
           <nav className="p-3 space-y-1">
             {navItems.map((item) => (
@@ -303,9 +430,9 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`nexus-btn-press w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
                   activeTab === item.id
-                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    ? `${accent.softBg} ${accent.primaryText}`
                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -413,7 +540,7 @@ export default function App() {
               type="button"
               disabled={downloadingZip}
               onClick={() => void handleDownloadZip()}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
+              className={`nexus-btn-press inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0 ${accent.primaryBg} ${accent.primaryHover}`}
             >
               <Download className="w-3.5 h-3.5" />
               <span className="sm:hidden">.zip</span>
@@ -423,15 +550,26 @@ export default function App() {
         </header>
 
         <main className="flex-1 px-3 py-4 sm:p-6 pb-24 lg:pb-6 max-w-[1280px] w-full mx-auto space-y-4 sm:space-y-6 min-w-0">
-          <div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">
-              {tabMeta[activeTab].title}
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-              {tabMeta[activeTab].subtitle}
-            </p>
-          </div>
+          {activeTab !== 'home' && (
+            <div>
+              <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">
+                {tabMeta[activeTab].title}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+                {tabMeta[activeTab].subtitle}
+              </p>
+            </div>
+          )}
 
+          {activeTab === 'home' && (
+            <HomeShowcaseView
+              siteConfig={siteConfig}
+              authUser={authUser}
+              stats={siteStats}
+              statsLoading={siteStatsLoading}
+              onNavigate={(nextTab) => setActiveTab(nextTab)}
+            />
+          )}
           {activeTab === 'chat' && (
             <WebChatView
               userId={authUser.id}
@@ -452,6 +590,22 @@ export default function App() {
               onAuthExpired={handleAuthExpired}
               ownersVersion={ownersVersion}
               t={t.console}
+            />
+          )}
+          {activeTab === 'admin' && (
+            <AdminSitePanel
+              authToken={authToken}
+              siteConfig={siteConfig}
+              stats={siteStats}
+              statsLoading={siteStatsLoading}
+              ownersVersion={ownersVersion}
+              onSiteConfigUpdated={(nextCfg, nextStats) => {
+                setSiteConfig(nextCfg);
+                if (nextStats) setSiteStats(nextStats);
+              }}
+              onOwnersUpdated={() => setOwnersVersion((v) => v + 1)}
+              onAuthExpired={handleAuthExpired}
+              onRefreshStats={() => void fetchStudioSiteConfig(authToken)}
             />
           )}
           {activeTab === 'codebase' && (
@@ -479,16 +633,16 @@ export default function App() {
       {/* Mobile / Telegram Mini App Bottom Tab Navigation */}
       <nav
         aria-label={t.shell.mobileNavAria}
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur grid grid-cols-4 pb-[env(safe-area-inset-bottom)]"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur grid grid-cols-5 pb-[env(safe-area-inset-bottom)]"
       >
-        {navItems.map((item) => (
+        {mobileNavItems.map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => setActiveTab(item.id)}
             className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 text-[11px] font-medium transition-colors ${
               activeTab === item.id
-                ? 'text-blue-600 dark:text-blue-400'
+                ? accent.primaryText
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >

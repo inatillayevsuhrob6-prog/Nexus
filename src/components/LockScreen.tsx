@@ -12,6 +12,7 @@ import {
   Sun,
 } from 'lucide-react';
 import type { AppLang, Translations } from '../i18n';
+import { DEFAULT_SITE_CONFIG, formatPhoneHref, type SiteConfig } from '../lib/siteConfig';
 
 export interface AuthOwnerProfile {
   id: number;
@@ -31,6 +32,7 @@ interface LockScreenProps {
   darkMode: boolean;
   onToggleTheme: () => void;
   t: Translations['lock'];
+  siteConfig?: SiteConfig;
   checking: boolean;
   bootstrapRequired: boolean;
   hasBotToken: boolean;
@@ -59,12 +61,21 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   darkMode,
   onToggleTheme,
   t,
+  siteConfig,
   checking,
   bootstrapRequired,
   botUsername,
   telegramDeniedError,
   onAuthenticated,
 }) => {
+  const cfg = siteConfig ?? DEFAULT_SITE_CONFIG;
+  const loginCfg = cfg.login;
+  const animationsEnabled = cfg.design.animationsEnabled;
+  const cursorEffectEnabled = cfg.design.cursorEffectEnabled && animationsEnabled;
+  const customImage = loginCfg.imageDataUrl && loginCfg.imageDataUrl.startsWith('data:image/')
+    ? loginCfg.imageDataUrl
+    : null;
+
   const [showOwnerLogin, setShowOwnerLogin] = useState<boolean>(false);
   const [telegramIdInput, setTelegramIdInput] = useState<string>('');
   const [requestId, setRequestId] = useState<string | null>(null);
@@ -72,6 +83,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [denyAnimKey, setDenyAnimKey] = useState<number>(0);
+  const [imageBroken, setImageBroken] = useState<boolean>(false);
+  const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    setImageBroken(false);
+  }, [customImage]);
 
   useEffect(() => {
     if (!requestId) return;
@@ -204,13 +221,60 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     }
   };
 
+  const handlePointerMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!cursorEffectEnabled) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    setPointerPos({
+      x: ((e.clientX - rect.left) / rect.width) * 100,
+      y: ((e.clientY - rect.top) / rect.height) * 100,
+    });
+  };
+
   const isHardDeniedView = !checking && !bootstrapRequired && (Boolean(telegramDeniedError) || !showOwnerLogin);
+  const showCustomImage = Boolean(customImage && !imageBroken);
+
+  // Use admin-edited texts (with Uzbek screenshot defaults) while keeping multi-language fallback
+  const badgeText = lang === 'uz' ? loginCfg.badgeText : t.accessDeniedBadge;
+  const headingText = lang === 'uz' ? loginCfg.title : t.accessDeniedTitle;
+  const subtitleText = lang === 'uz' ? loginCfg.subtitle : t.accessDeniedSubtitle;
+  const pricingTitle = lang === 'uz' ? loginCfg.pricingTitle : t.becomeAdminTitle;
+  const priceLabel = lang === 'uz' ? loginCfg.priceLabel : t.becomeAdminPrice;
+  const phoneLabel = lang === 'uz' ? loginCfg.phoneLabel : t.becomeAdminPhoneLabel;
+  const phoneNumber = loginCfg.phoneNumber || '+998 91 070 73 38';
+  const includesTitle = lang === 'uz' ? loginCfg.includesTitle : t.becomeAdminIncludesTitle;
+  const featuresList = lang === 'uz' ? loginCfg.features : t.becomeAdminFeatures;
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 font-display font-bold text-sm sm:text-base tracking-tight whitespace-nowrap shrink-0">
-          <Lock className="w-4 h-4 text-rose-600 shrink-0" />
+    <div
+      className={`min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col relative overflow-x-hidden ${
+        animationsEnabled ? 'nexus-anim-enabled' : ''
+      }`}
+      onMouseMove={handlePointerMove}
+      onMouseLeave={() => setPointerPos(null)}
+    >
+      {/* Ambient subtle backdrop */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 overflow-hidden"
+      >
+        <div
+          className="absolute -top-32 left-1/2 -translate-x-1/2 w-[780px] h-[380px] rounded-full opacity-[0.07] dark:opacity-[0.14] blur-3xl bg-rose-500 transition-transform duration-300"
+          style={
+            pointerPos
+              ? {
+                  transform: `translate(calc(-50% + ${(pointerPos.x - 50) * 0.4}px), ${(pointerPos.y - 50) * 0.25}px)`,
+                }
+              : undefined
+          }
+        />
+        <div className="absolute bottom-[-140px] right-[-100px] w-[520px] h-[320px] rounded-full opacity-[0.05] dark:opacity-[0.1] blur-3xl bg-blue-600" />
+      </div>
+
+      <header className="relative z-10 h-14 px-4 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 font-display font-bold text-sm sm:text-base tracking-tight whitespace-nowrap shrink-0">
+          <div className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shadow-sm shadow-rose-600/25">
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+          </div>
           <span>NEXUS AI MANAGER</span>
         </div>
 
@@ -221,7 +285,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 key={code}
                 type="button"
                 onClick={() => onLangChange(code)}
-                className={`px-2 py-1 text-[11px] font-semibold rounded uppercase transition-colors ${
+                className={`nexus-btn-press px-2 py-1 text-[11px] font-semibold rounded uppercase transition-colors ${
                   lang === code
                     ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -235,119 +299,169 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="inline-flex items-center justify-center w-8 h-8 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Mavzuni almashtirish"
+            className="nexus-btn-press inline-flex items-center justify-center w-8 h-8 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center p-4">
+      <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-6 lg:p-8">
         {checking ? (
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex items-center justify-center gap-3 text-sm text-slate-600 dark:text-slate-300">
-            <RefreshCw className="w-4 h-4 animate-spin text-rose-600 shrink-0" />
-            <span>{t.checkingTelegram}</span>
+          <div className="w-full max-w-md bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-2xl p-7 flex flex-col items-center gap-4 shadow-sm">
+            <div className="relative w-12 h-12 rounded-xl bg-rose-50 dark:bg-rose-950/50 flex items-center justify-center">
+              <RefreshCw className="w-5 h-5 animate-spin text-rose-600 dark:text-rose-400" />
+            </div>
+            <div className="text-center space-y-1">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                {t.checkingTelegram}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Xavfsiz sessiya tekshirilmoqda...
+              </p>
+            </div>
+            <div className="w-full space-y-2 pt-1">
+              <div className="nexus-skeleton h-2.5 w-3/4 mx-auto rounded" />
+              <div className="nexus-skeleton h-2.5 w-1/2 mx-auto rounded" />
+            </div>
           </div>
         ) : isHardDeniedView ? (
           <div
             key={`denied-${denyAnimKey}-${telegramDeniedError ? 'tg' : 'web'}`}
-            className="nexus-red-shake w-full max-w-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-900/80 rounded-xl shadow-sm p-6 sm:p-8 space-y-6"
+            className={`nexus-fade-up nexus-red-shake w-full ${
+              showCustomImage ? 'max-w-5xl' : 'max-w-[560px]'
+            } bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-rose-300/90 dark:border-rose-900/80 rounded-2xl shadow-xl shadow-rose-950/5 dark:shadow-black/40 overflow-hidden`}
           >
-            <div className="text-center space-y-5">
-              {/* Red Animated Access-Denied Radar Emblem */}
-              <div className="relative mx-auto w-24 h-24 flex items-center justify-center">
-                <span
-                  aria-hidden="true"
-                  className="nexus-red-ring-1 absolute inset-0 rounded-full border-2 border-rose-500/60 dark:border-rose-500/50"
-                />
-                <span
-                  aria-hidden="true"
-                  className="nexus-red-ring-2 absolute inset-0 rounded-full border border-rose-500/45 dark:border-rose-400/40"
-                />
-                <div className="nexus-red-breathe relative w-16 h-16 rounded-2xl bg-rose-600 text-white shadow-lg shadow-rose-600/30 flex items-center justify-center overflow-hidden">
-                  <span
-                    aria-hidden="true"
-                    className="nexus-red-scan absolute inset-x-0 top-0 h-5 bg-gradient-to-b from-transparent via-white/35 to-transparent pointer-events-none"
+            <div className={showCustomImage ? 'grid lg:grid-cols-12 items-stretch' : ''}>
+              {showCustomImage && (
+                <div className="relative lg:col-span-5 min-h-[220px] lg:min-h-full bg-slate-900 overflow-hidden">
+                  <img
+                    src={customImage ?? ''}
+                    alt="NEXUS AI MANAGER kirish oynasi"
+                    referrerPolicy="no-referrer"
+                    onError={() => setImageBroken(true)}
+                    className="w-full h-full object-cover object-center"
                   />
-                  <ShieldBan className="w-8 h-8 relative z-10" />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/25 to-slate-950/20"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white space-y-1.5">
+                    <p className="text-xs font-medium text-white/80 tracking-wide">
+                      NEXUS AI MANAGER
+                    </p>
+                    <p className="font-display text-lg font-bold leading-snug text-balance">
+                      {headingText}
+                    </p>
+                  </div>
                 </div>
-              </div>
+              )}
 
-              <div className="space-y-2">
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400">
-                  <ShieldAlert className="w-4 h-4 shrink-0" />
-                  <span>{t.accessDeniedBadge}</span>
+              <div className={`${showCustomImage ? 'lg:col-span-7' : ''} p-6 sm:p-8 lg:p-9 space-y-6`}>
+                {/* Header & Shield Emblem */}
+                <div className="text-center space-y-4">
+                  <div className="relative mx-auto w-24 h-24 flex items-center justify-center">
+                    <span
+                      aria-hidden="true"
+                      className="nexus-red-ring-1 absolute inset-0 rounded-full border-2 border-rose-500/55 dark:border-rose-500/45"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="nexus-red-ring-2 absolute inset-0 rounded-full border border-rose-400/45 dark:border-rose-400/35"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-2 rounded-full bg-rose-500/10 dark:bg-rose-500/15"
+                    />
+                    <div className="nexus-red-breathe relative w-16 h-16 rounded-2xl bg-gradient-to-br from-rose-500 via-rose-600 to-rose-700 text-white shadow-lg shadow-rose-600/35 flex items-center justify-center overflow-hidden">
+                      <span
+                        aria-hidden="true"
+                        className="nexus-red-scan absolute inset-x-0 top-0 h-5 bg-gradient-to-b from-transparent via-white/40 to-transparent pointer-events-none"
+                      />
+                      <ShieldBan className="w-8 h-8 relative z-10" strokeWidth={2} />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 tracking-wide">
+                      <ShieldAlert className="w-4 h-4 shrink-0" />
+                      <span>{badgeText}</span>
+                    </div>
+
+                    <h1 className="font-display text-2xl sm:text-[28px] font-bold text-rose-600 dark:text-rose-400 tracking-tight leading-tight text-balance">
+                      {headingText}
+                    </h1>
+
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-md mx-auto">
+                      {subtitleText}
+                    </p>
+                  </div>
                 </div>
 
-                <h1 className="text-xl sm:text-2xl font-bold text-rose-600 dark:text-rose-400 tracking-tight">
-                  {t.accessDeniedTitle}
-                </h1>
+                {/* Admin access pricing, payment phone, and included capabilities */}
+                <div className="pt-5 border-t border-slate-200/80 dark:border-slate-800 space-y-4 text-left">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      {pricingTitle}
+                    </h2>
+                    <span className="text-sm font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
+                      {priceLabel}
+                    </span>
+                  </div>
 
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {t.accessDeniedSubtitle}
-                </p>
+                  <a
+                    href={formatPhoneHref(phoneNumber)}
+                    className="nexus-btn-press group flex flex-wrap items-center justify-between gap-2 py-3 px-4 rounded-xl bg-slate-50 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-800 transition-colors"
+                  >
+                    <span className="text-xs text-slate-600 dark:text-slate-400">
+                      {phoneLabel}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-sm font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 group-hover:underline whitespace-nowrap">
+                      <Phone className="w-4 h-4 shrink-0" />
+                      <span>{phoneNumber}</span>
+                    </span>
+                  </a>
+
+                  {loginCfg.showLoginFeatures && featuresList.length > 0 && (
+                    <div className="space-y-2.5">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        {includesTitle}
+                      </p>
+                      <ul className="space-y-2 text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {featuresList.map((feat, idx) => (
+                          <li key={`${idx}-${feat.slice(0, 16)}`} className="flex items-start gap-2.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                            <span>{feat}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                {!telegramDeniedError && (
+                  <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setShowOwnerLogin(true);
+                      }}
+                      className="nexus-btn-press inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{t.ownerLoginToggle}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
-
-            {/* Admin access pricing, payment phone, and included capabilities */}
-            <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3 text-left">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  {t.becomeAdminTitle}
-                </h2>
-                <span className="text-xs sm:text-sm font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
-                  {t.becomeAdminPrice}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 px-3.5 rounded-lg bg-slate-50 dark:bg-slate-950">
-                <span className="text-xs text-slate-600 dark:text-slate-400">
-                  {t.becomeAdminPhoneLabel}
-                </span>
-                <a
-                  href="tel:+998910707338"
-                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
-                >
-                  <Phone className="w-3.5 h-3.5 shrink-0" />
-                  <span>+998 91 070 73 38</span>
-                </a>
-              </div>
-
-              <div className="space-y-1.5">
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  {t.becomeAdminIncludesTitle}
-                </p>
-                <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {t.becomeAdminFeatures.map((feat) => (
-                    <li key={feat} className="flex items-start gap-2">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                      <span>{feat}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-
-            {!telegramDeniedError && (
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setShowOwnerLogin(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>{t.ownerLoginToggle}</span>
-                </button>
-              </div>
-            )}
           </div>
         ) : (
           <div
             key={`auth-${denyAnimKey}`}
-            className={`w-full max-w-md bg-white dark:bg-slate-900 border rounded-xl shadow-sm p-5 sm:p-6 space-y-5 ${
+            className={`nexus-fade-up w-full max-w-md bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border rounded-2xl shadow-xl shadow-slate-900/5 dark:shadow-black/40 p-6 sm:p-7 space-y-5 ${
               error
                 ? 'nexus-red-shake border-rose-300 dark:border-rose-900/80'
                 : 'border-slate-200 dark:border-slate-800'
@@ -355,15 +469,15 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3 min-w-0">
-                <div className="relative w-10 h-10 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0 overflow-hidden">
+                <div className="relative w-11 h-11 rounded-xl bg-gradient-to-br from-rose-500 to-rose-700 text-white flex items-center justify-center shrink-0 overflow-hidden shadow-md shadow-rose-600/25">
                   <span
                     aria-hidden="true"
-                    className="nexus-red-scan absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-transparent via-white/30 to-transparent pointer-events-none"
+                    className="nexus-red-scan absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-transparent via-white/35 to-transparent pointer-events-none"
                   />
                   <Lock className="w-5 h-5 relative z-10" />
                 </div>
                 <div className="min-w-0">
-                  <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                  <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">
                     {t.title}
                   </h1>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
@@ -381,7 +495,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     setCodeInput('');
                     setError(null);
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-700 rounded-md shrink-0"
+                  className="nexus-btn-press inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-700 rounded-md shrink-0 transition-colors"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>{t.backToLocked}</span>
@@ -390,8 +504,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
             </div>
 
             {bootstrapRequired ? (
-              <form onSubmit={handleBootstrap} className="space-y-3">
-                <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 space-y-1">
+              <form onSubmit={handleBootstrap} className="space-y-3.5">
+                <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 space-y-1">
                   <p className="text-xs font-semibold text-blue-900 dark:text-blue-200">{t.bootstrapTitle}</p>
                   <p className="text-[11px] text-blue-800 dark:text-blue-300 leading-relaxed">{t.bootstrapDesc}</p>
                 </div>
@@ -405,11 +519,11 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     value={telegramIdInput}
                     onChange={(e) => setTelegramIdInput(e.target.value)}
                     placeholder={t.idPlaceholder}
-                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                 </div>
                 {error && (
-                  <div className="p-2.5 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
                     <ShieldAlert className="w-4 h-4 shrink-0" />
                     <span>{error}</span>
                   </div>
@@ -417,13 +531,13 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full py-2.5 px-4 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors"
+                  className="nexus-btn-press w-full py-2.5 px-4 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors"
                 >
                   {loading ? t.verifying : t.bootstrapBtn}
                 </button>
               </form>
             ) : !requestId ? (
-              <form onSubmit={handleRequestCode} className="space-y-3">
+              <form onSubmit={handleRequestCode} className="space-y-3.5">
                 <div>
                   <label
                     htmlFor="lock-owner-id"
@@ -439,12 +553,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     value={telegramIdInput}
                     onChange={(e) => setTelegramIdInput(e.target.value)}
                     placeholder={t.idPlaceholder}
-                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500/40"
                   />
                 </div>
 
                 {error && (
-                  <div className="p-3 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
                     <ShieldBan className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
                     <span>{error}</span>
                   </div>
@@ -453,15 +567,15 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-50 rounded-md transition-opacity"
+                  className="nexus-btn-press w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-50 rounded-lg transition-opacity"
                 >
                   <KeyRound className="w-4 h-4" />
                   <span>{loading ? t.sendingCode : t.requestCodeBtn}</span>
                 </button>
               </form>
             ) : (
-              <form onSubmit={handleVerifyCode} className="space-y-3">
-                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 space-y-1.5">
+              <form onSubmit={handleVerifyCode} className="space-y-3.5">
+                <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 space-y-1.5">
                   <div className="flex items-start gap-2 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
                     <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>{t.codeSentHint(botUsername)}</span>
@@ -487,12 +601,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     value={codeInput}
                     onChange={(e) => setCodeInput(e.target.value)}
                     placeholder={t.codePlaceholder}
-                    className="w-full px-3 py-2 text-base font-mono tracking-[0.25em] text-center bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-full px-3.5 py-2.5 text-base font-mono tracking-[0.25em] text-center bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                   />
                 </div>
 
                 {error && (
-                  <div className="p-2.5 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
                     <ShieldBan className="w-4 h-4 shrink-0" />
                     <span>{error}</span>
                   </div>
@@ -502,7 +616,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   <button
                     type="submit"
                     disabled={loading || codeInput.trim().length < 4}
-                    className="flex-1 py-2.5 px-4 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors"
+                    className="nexus-btn-press flex-1 py-2.5 px-4 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors"
                   >
                     {loading ? t.verifying : t.verifyCodeBtn}
                   </button>
@@ -513,7 +627,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       setCodeInput('');
                       setError(null);
                     }}
-                    className="py-2.5 px-3 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors"
+                    className="nexus-btn-press py-2.5 px-3 text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
                   >
                     {t.changeIdBtn}
                   </button>
