@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import heroVisualImg from '../assets/images/nexus_hero_visual_1798477081418.jpg';
 import aiShowcaseImg from '../assets/images/nexus_ai_showcase_1798477081817.jpg';
+import type { AppLang } from '../i18n';
+import { SHOWCASE_I18N } from '../lib/showcaseI18n';
 import {
   ACCENT_THEME_MAP,
   formatPhoneHref,
@@ -30,11 +32,14 @@ import type { AuthOwnerProfile } from './LockScreen';
 export type ShowcaseNavTarget = 'home' | 'chat' | 'console' | 'admin' | 'codebase' | 'architecture';
 
 interface HomeShowcaseViewProps {
+  lang: AppLang;
   siteConfig: SiteConfig;
-  authUser: AuthOwnerProfile;
-  stats: SiteStats | null;
-  statsLoading: boolean;
-  onNavigate: (tab: ShowcaseNavTarget) => void;
+  authUser?: AuthOwnerProfile | null;
+  stats?: SiteStats | null;
+  statsLoading?: boolean;
+  isPublic?: boolean;
+  onNavigate?: (tab: ShowcaseNavTarget) => void;
+  onRequestLogin?: () => void;
 }
 
 const TOPIC_ICONS = [
@@ -48,35 +53,92 @@ const TOPIC_ICONS = [
   Layers,
 ];
 
+const ACTION_ICONS = [MessageSquare, Film, Settings2, TerminalSquare];
+const CAP_ICONS = [Film, Mic, BarChart3, ShieldCheck, Layers];
+
 export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
+  lang,
   siteConfig,
-  authUser,
-  stats,
-  statsLoading,
+  authUser = null,
+  stats = null,
+  statsLoading = false,
+  isPublic = false,
   onNavigate,
+  onRequestLogin,
 }) => {
   const accent = ACCENT_THEME_MAP[siteConfig.design.accent] ?? ACCENT_THEME_MAP.blue;
-  const cursorEnabled = siteConfig.design.cursorEffectEnabled && siteConfig.design.animationsEnabled;
-  const [selectedTopicId, setSelectedTopicId] = useState<string>(
-    siteConfig.aiTopics[0]?.id ?? 'what-is-ai'
-  );
+  const animEnabled = siteConfig.design.animationsEnabled;
+  const cursorEnabled = siteConfig.design.cursorEffectEnabled && animEnabled;
+  const copy = SHOWCASE_I18N[lang];
+
+  // Use admin-edited Uzbek copy when lang === 'uz', otherwise switch ENTIRE page cleanly to RU / EN!
+  const heroTitle = lang === 'uz' ? siteConfig.home.heroTitle : copy.hero.title;
+  const heroSubtitle = lang === 'uz' ? siteConfig.home.heroSubtitle : copy.hero.subtitle;
+  const heroCta = isPublic
+    ? copy.hero.primaryCtaPublic
+    : lang === 'uz'
+      ? siteConfig.home.heroCtaLabel
+      : copy.hero.primaryCtaAuth;
+  const heroSecondary = lang === 'uz' ? siteConfig.home.heroSecondaryLabel : copy.hero.secondaryCta;
+  const aboutHeading = lang === 'uz' ? siteConfig.home.aboutHeading : copy.aiGuide.heading;
+  const aboutSubheading = lang === 'uz' ? siteConfig.home.aboutSubheading : copy.aiGuide.subheading;
+  const activeTopics = lang === 'uz' ? siteConfig.aiTopics : copy.aiGuide.topics;
+  const advantagesList = lang === 'uz' ? siteConfig.home.advantages : copy.advantages.items;
+
+  const [selectedTopicId, setSelectedTopicId] = useState<string>(activeTopics[0]?.id ?? 'what-is-ai');
   const [heroBroken, setHeroBroken] = useState(false);
   const [aiImageBroken, setAiImageBroken] = useState(false);
   const [heroPointer, setHeroPointer] = useState<{ x: number; y: number } | null>(null);
+  const [visualTilt, setVisualTilt] = useState<{ rx: number; ry: number; px: number; py: number }>({
+    rx: 0,
+    ry: 0,
+    px: 0,
+    py: 0,
+  });
   const [copiedPrompt, setCopiedPrompt] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Scroll-reveal observer for smooth staggered section entrances
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    const nodes = Array.from(root.querySelectorAll('.nexus-reveal'));
+    if (!animEnabled || typeof IntersectionObserver === 'undefined') {
+      nodes.forEach((n) => n.classList.add('nexus-visible'));
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('nexus-visible');
+            observer.unobserve(entry.target);
+          }
+        }
+      },
+      { threshold: 0.12 }
+    );
+    nodes.forEach((n) => observer.observe(n));
+    return () => observer.disconnect();
+  }, [animEnabled, lang]);
 
   const activeTopic = useMemo(() => {
-    return (
-      siteConfig.aiTopics.find((t) => t.id === selectedTopicId) ??
-      siteConfig.aiTopics[0]
-    );
-  }, [siteConfig.aiTopics, selectedTopicId]);
+    return activeTopics.find((t) => t.id === selectedTopicId) ?? activeTopics[0];
+  }, [activeTopics, selectedTopicId]);
 
   const activeTopicIndex = Math.max(
     0,
-    siteConfig.aiTopics.findIndex((t) => t.id === activeTopic?.id)
+    activeTopics.findIndex((t) => t.id === activeTopic?.id)
   );
   const ActiveTopicIcon = TOPIC_ICONS[activeTopicIndex % TOPIC_ICONS.length];
+
+  const handleAction = (tab: ShowcaseNavTarget) => {
+    if (isPublic) {
+      onRequestLogin?.();
+      return;
+    }
+    onNavigate?.(tab);
+  };
 
   const handleHeroMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!cursorEnabled) return;
@@ -87,13 +149,26 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
     });
   };
 
+  const handleVisualTilt = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!cursorEnabled) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / rect.width - 0.5;
+    const ny = (e.clientY - rect.top) / rect.height - 0.5;
+    setVisualTilt({
+      rx: -ny * 10,
+      ry: nx * 10,
+      px: nx * 18,
+      py: ny * 18,
+    });
+  };
+
   const scrollToAiGuide = () => {
     const el = document.getElementById('nexus-ai-guide');
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleCopyPrompt = (promptText: string) => {
-    const cleaned = promptText.replace(/^[«"]+|[»"]+$/g, '');
+    const cleaned = promptText.replace(/^[«"“]+|[»"”]+$/g, '');
     try {
       void navigator.clipboard?.writeText(cleaned);
     } catch {
@@ -106,20 +181,27 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
   const phoneNumber = siteConfig.login.phoneNumber || '+998 91 070 73 38';
 
   return (
-    <div className="space-y-10 sm:space-y-14 pb-4">
+    <div ref={containerRef} className="relative z-10 space-y-10 sm:space-y-14 pb-6">
       {/* 1. Hero Section */}
       <section
         className="nexus-fade-up grid lg:grid-cols-12 gap-6 lg:gap-8 items-stretch"
         onMouseMove={handleHeroMouseMove}
         onMouseLeave={() => setHeroPointer(null)}
       >
-        <div className="lg:col-span-7 flex flex-col justify-between bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 lg:p-10 relative overflow-hidden">
+        <div className="lg:col-span-7 flex flex-col justify-between bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800 rounded-2xl p-6 sm:p-8 lg:p-10 relative overflow-hidden shadow-sm">
+          {/* Drifting aurora wash */}
+          <div
+            aria-hidden="true"
+            className="nexus-aurora pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full blur-3xl opacity-[0.16] dark:opacity-[0.22]"
+            style={{ backgroundColor: accent.swatch }}
+          />
+
           {cursorEnabled && heroPointer && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 opacity-60 dark:opacity-50 transition-opacity duration-200"
+              className="pointer-events-none absolute inset-0 opacity-75 transition-opacity duration-200"
               style={{
-                background: `radial-gradient(420px circle at ${heroPointer.x}% ${heroPointer.y}%, ${accent.glow}, transparent 68%)`,
+                background: `radial-gradient(440px circle at ${heroPointer.x}% ${heroPointer.y}%, ${accent.glow}, transparent 68%)`,
               }}
             />
           )}
@@ -128,82 +210,122 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
               <span className={accent.primaryText}>NEXUS AI MANAGER</span>
               <span aria-hidden="true">·</span>
-              <span>{authUser.fullName || `ID ${authUser.id}`}</span>
-              <span aria-hidden="true">·</span>
-              <span>Himoyalangan sessiya</span>
+              {isPublic ? (
+                <>
+                  <span>{copy.hero.eyebrowLeft}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{copy.hero.eyebrowRight}</span>
+                </>
+              ) : (
+                <>
+                  <span>{authUser?.fullName || `ID ${authUser?.id ?? ''}`}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{copy.hero.securedSession}</span>
+                </>
+              )}
             </div>
 
             <h1 className="font-display text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight leading-[1.12] text-slate-900 dark:text-white text-balance">
-              {siteConfig.home.heroTitle}
+              {heroTitle}
             </h1>
 
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-              {siteConfig.home.heroSubtitle}
+              {heroSubtitle}
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => onNavigate('chat')}
-                className={`nexus-btn-press inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white rounded-xl shadow-sm transition-colors ${accent.primaryBg} ${accent.primaryHover}`}
+                onClick={() => handleAction('chat')}
+                className={`nexus-sweep-btn nexus-btn-press inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-white rounded-xl shadow-md transition-all ${accent.primaryBg} ${accent.primaryHover}`}
               >
-                <span>{siteConfig.home.heroCtaLabel}</span>
+                <span>{heroCta}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={scrollToAiGuide}
-                className="nexus-btn-press inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 rounded-xl transition-colors"
+                className="nexus-btn-press inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-200 bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-700 rounded-xl transition-colors"
               >
-                <span>{siteConfig.home.heroSecondaryLabel}</span>
+                <span>{heroSecondary}</span>
               </button>
             </div>
           </div>
 
-          {/* Live Server Stats Row */}
+          {/* Public Highlights vs Live Server Stats Row */}
           <div className="relative z-10 grid grid-cols-3 gap-4 pt-8 mt-8 border-t border-slate-200/80 dark:border-slate-800">
-            <div>
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Ulangan kanallar</p>
-              {statsLoading || !stats ? (
-                <div className="nexus-skeleton h-7 w-14 rounded mt-1" />
-              ) : (
-                <p className="font-display text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
-                  {stats.channelsCount}
-                </p>
-              )}
-            </div>
-            <div>
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Nashr qilingan post</p>
-              {statsLoading || !stats ? (
-                <div className="nexus-skeleton h-7 w-16 rounded mt-1" />
-              ) : (
-                <p className="font-display text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
-                  {stats.totalPublishedPosts}
-                </p>
-              )}
-            </div>
-            <div>
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Faol adminlar</p>
-              {statsLoading || !stats ? (
-                <div className="nexus-skeleton h-7 w-12 rounded mt-1" />
-              ) : (
-                <p className="font-display text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
-                  {stats.ownersCount}
-                </p>
-              )}
-            </div>
+            {isPublic ? (
+              copy.hero.statsPublic.map((st) => (
+                <div key={st.label}>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">{st.label}</p>
+                  <p className="font-display text-lg sm:text-2xl font-bold text-slate-900 dark:text-white mt-0.5">
+                    {st.value}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">{st.hint}</p>
+                </div>
+              ))
+            ) : (
+              <>
+                <div>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {copy.hero.statsAuthLabels.channels}
+                  </p>
+                  {statsLoading || !stats ? (
+                    <div className="nexus-skeleton h-7 w-14 rounded mt-1" />
+                  ) : (
+                    <p className="font-display text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                      {stats.channelsCount}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {copy.hero.statsAuthLabels.posts}
+                  </p>
+                  {statsLoading || !stats ? (
+                    <div className="nexus-skeleton h-7 w-16 rounded mt-1" />
+                  ) : (
+                    <p className="font-display text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                      {stats.totalPublishedPosts}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {copy.hero.statsAuthLabels.admins}
+                  </p>
+                  {statsLoading || !stats ? (
+                    <div className="nexus-skeleton h-7 w-12 rounded mt-1" />
+                  ) : (
+                    <p className="font-display text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                      {stats.ownersCount}
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Hero Visual + Live Orbital AI Animation */}
-        <div className="lg:col-span-5 relative min-h-[280px] sm:min-h-[340px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-900 via-slate-950 to-blue-950 group">
+        {/* Interactive 3D Tilt Hero Visual + Orbital Radar + Live Waveform */}
+        <div
+          className="lg:col-span-5 relative min-h-[300px] sm:min-h-[360px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-900 via-slate-950 to-blue-950 group shadow-lg"
+          onMouseMove={handleVisualTilt}
+          onMouseLeave={() => setVisualTilt({ rx: 0, ry: 0, px: 0, py: 0 })}
+          style={{
+            transform: cursorEnabled
+              ? `perspective(900px) rotateX(${visualTilt.rx}deg) rotateY(${visualTilt.ry}deg)`
+              : undefined,
+            transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
+          }}
+        >
           {!heroBroken && (
             <img
               src={heroVisualImg}
-              alt="NEXUS AI boshqaruv muhiti"
+              alt="NEXUS AI workspace"
               referrerPolicy="no-referrer"
               onError={() => setHeroBroken(true)}
-              className="w-full h-full object-cover object-center transition-transform duration-700 group-hover:scale-[1.03]"
+              className="w-full h-full object-cover object-center transition-transform duration-700 group-hover:scale-[1.06]"
             />
           )}
           <div
@@ -211,86 +333,115 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
             className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/25 to-slate-950/15"
           />
 
-          {/* Subtle live orbital AI ring */}
+          {/* Subtle floating capability labels with parallax */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-4 left-4 right-4 flex flex-wrap justify-between gap-2"
+            style={{
+              transform: cursorEnabled
+                ? `translate3d(${-visualTilt.px * 0.45}px, ${-visualTilt.py * 0.45}px, 0)`
+                : undefined,
+              transition: 'transform 200ms ease-out',
+            }}
+          >
+            {copy.hero.floatingChips.map((chip, idx) => (
+              <span
+                key={chip}
+                className="nexus-float px-2.5 py-1 rounded-lg bg-white/12 backdrop-blur-md border border-white/20 text-[11px] font-medium text-white/95 shadow-sm"
+                style={{ animationDelay: `${idx * 0.7}s` }}
+              >
+                {chip}
+              </span>
+            ))}
+          </div>
+
+          {/* Live orbital AI ring */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-56 h-56 flex items-center justify-center"
+            style={{
+              transform: cursorEnabled
+                ? `translate(calc(-50% + ${visualTilt.px * 0.65}px), calc(-50% + ${visualTilt.py * 0.65}px))`
+                : undefined,
+              transition: 'transform 200ms ease-out',
+            }}
           >
-            <div className="nexus-orbit absolute inset-0 rounded-full border border-white/20">
-              <span className="absolute -top-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white shadow-[0_0_12px_rgba(255,255,255,0.9)]" />
+            <div className="nexus-orbit absolute inset-0 rounded-full border border-white/25">
+              <span
+                className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white"
+                style={{ boxShadow: `0 0 16px 3px ${accent.swatch}` }}
+              />
             </div>
-            <div className="nexus-orbit-reverse absolute inset-7 rounded-full border border-blue-400/35">
-              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-blue-300" />
+            <div className="nexus-orbit-reverse absolute inset-7 rounded-full border border-sky-400/45">
+              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.9)]" />
             </div>
-            <div className="nexus-float w-16 h-16 rounded-2xl bg-white/10 backdrop-blur-md border border-white/25 flex items-center justify-center text-white shadow-xl">
+            <div className="nexus-orbit absolute inset-14 rounded-full border border-dashed border-white/20" />
+            <div className="nexus-float w-16 h-16 rounded-2xl bg-white/15 backdrop-blur-md border border-white/30 flex items-center justify-center text-white shadow-2xl">
               <Bot className="w-8 h-8" strokeWidth={1.75} />
             </div>
           </div>
 
           <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 text-white flex items-end justify-between gap-4">
-            <div className="space-y-1">
-              <p className="text-xs text-white/75">Jonli tizim imkoniyatlari</p>
+            <div className="space-y-1.5">
+              {/* Live Voice Waveform Bars */}
+              <div className="flex items-end gap-1 h-4" aria-hidden="true">
+                {[0, 1, 2, 3, 4, 5, 6].map((b) => (
+                  <span
+                    key={b}
+                    className="nexus-wave-bar w-1 h-full rounded-full bg-sky-300"
+                    style={{ animationDelay: `${b * 0.13}s` }}
+                  />
+                ))}
+              </div>
+              <p className="text-xs text-white/75">{copy.hero.visualCaption}</p>
               <p className="font-display text-base sm:text-lg font-bold leading-snug">
-                Ovoz, rasm va 9:16 video studiyasi
+                {copy.hero.visualTitle}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('console')}
+              onClick={() => handleAction('console')}
               className="nexus-btn-press shrink-0 px-3.5 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/25 text-white transition-colors whitespace-nowrap"
             >
-              Studiyaga o‘tish
+              {isPublic ? copy.hero.visualBtnPublic : copy.hero.visualBtnAuth}
             </button>
           </div>
         </div>
       </section>
 
+      {/* Live Capabilities Marquee Ticker */}
+      <div className="nexus-marquee-wrap overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/75 dark:bg-slate-900/75 backdrop-blur-md py-3">
+        <div className="nexus-marquee-track flex items-center gap-8 px-4 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300">
+          {[...copy.marquee, ...copy.marquee].map((item, idx) => (
+            <span key={`${idx}-${item}`} className="inline-flex items-center gap-3 whitespace-nowrap shrink-0">
+              <Sparkles className="w-3.5 h-3.5" style={{ color: accent.swatch }} />
+              <span>{item}</span>
+            </span>
+          ))}
+        </div>
+      </div>
+
       {/* 2. Quick Actions Strip */}
-      <section className="space-y-3">
+      <section className="nexus-reveal space-y-3">
         <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white tracking-tight">
-          Tezkor amallar
+          {copy.quickActionsTitle}
         </h2>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          {[
-            {
-              title: 'AI Suhbat & Ovoz',
-              desc: 'Savol bering yoki ovozli boshqaring',
-              icon: MessageSquare,
-              target: 'chat' as ShowcaseNavTarget,
-            },
-            {
-              title: 'Kontent & Video',
-              desc: 'Rasm, post va 9:16 video tayyorlash',
-              icon: Film,
-              target: 'console' as ShowcaseNavTarget,
-            },
-            {
-              title: 'Admin CMS Panel',
-              desc: 'Login rasmi, matnlar va statistika',
-              icon: Settings2,
-              target: 'admin' as ShowcaseNavTarget,
-            },
-            {
-              title: 'Arxitektura & Kod',
-              desc: 'Loyiha fayllari va .zip yuklab olish',
-              icon: TerminalSquare,
-              target: 'codebase' as ShowcaseNavTarget,
-            },
-          ].map((action) => {
-            const Icon = action.icon;
+          {copy.quickActions.map((action, idx) => {
+            const Icon = ACTION_ICONS[idx % ACTION_ICONS.length];
             return (
               <button
                 key={action.target}
                 type="button"
-                onClick={() => onNavigate(action.target)}
-                className="nexus-card-lift nexus-btn-press text-left p-4 sm:p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 group"
+                onClick={() => handleAction(action.target)}
+                className="nexus-card-lift nexus-btn-press text-left p-4 sm:p-5 rounded-xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 group"
               >
-                <div className={`w-9 h-9 rounded-lg flex items-center justify-center mb-3 ${accent.softBg} ${accent.primaryText}`}>
+                <div className={`w-9 h-9 rounded-lg flex items-center justify-center mb-3 transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-3 ${accent.softBg} ${accent.primaryText}`}>
                   <Icon className="w-4 h-4" />
                 </div>
                 <p className="text-sm font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
                   <span className="truncate">{action.title}</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-0.5 transition-transform shrink-0" />
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:translate-x-1 transition-transform shrink-0" />
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                   {action.desc}
@@ -304,23 +455,23 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
       {/* 3. Interactive Detailed AI Guide */}
       <section
         id="nexus-ai-guide"
-        className="scroll-mt-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-8 space-y-6"
+        className="nexus-reveal scroll-mt-20 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-8 space-y-6 shadow-sm"
       >
         <div className="max-w-2xl space-y-2">
           <p className={`text-xs font-semibold tracking-wide ${accent.primaryText}`}>
-            Interaktiv qo‘llanma
+            {copy.aiGuide.eyebrow}
           </p>
           <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-            {siteConfig.home.aboutHeading}
+            {aboutHeading}
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            {siteConfig.home.aboutSubheading}
+            {aboutSubheading}
           </p>
         </div>
 
         {/* Topic Selector Bar */}
         <div className="flex flex-wrap gap-2 pb-1 border-b border-slate-200 dark:border-slate-800">
-          {siteConfig.aiTopics.map((topic, idx) => {
+          {activeTopics.map((topic, idx) => {
             const isActive = topic.id === activeTopic?.id;
             const Icon = TOPIC_ICONS[idx % TOPIC_ICONS.length];
             return (
@@ -344,7 +495,7 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
         {/* Active Topic Showcase */}
         {activeTopic && (
           <div
-            key={activeTopic.id}
+            key={`${lang}-${activeTopic.id}`}
             className="nexus-fade-up grid lg:grid-cols-12 gap-6 items-stretch"
           >
             <div className="lg:col-span-7 flex flex-col justify-between space-y-5">
@@ -367,7 +518,7 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
 
               <div className="space-y-2.5 pt-2">
                 <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Amaliy misollar (nusxalash uchun bosing):
+                  {copy.aiGuide.examplesHeading}
                 </p>
                 <div className="space-y-2">
                   {activeTopic.examples.map((example, idx) => (
@@ -375,13 +526,17 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
                       key={`${activeTopic.id}-ex-${idx}`}
                       type="button"
                       onClick={() => handleCopyPrompt(example)}
-                      className="nexus-btn-press w-full text-left flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                      className="nexus-btn-press nexus-card-lift w-full text-left flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
                     >
                       <span className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-snug">
                         {example}
                       </span>
-                      <span className={`text-[11px] font-semibold shrink-0 ${copiedPrompt === example ? 'text-emerald-600 dark:text-emerald-400' : accent.primaryText}`}>
-                        {copiedPrompt === example ? 'Nusxalandi' : 'Nusxalash'}
+                      <span
+                        className={`text-[11px] font-semibold shrink-0 ${
+                          copiedPrompt === example ? 'text-emerald-600 dark:text-emerald-400' : accent.primaryText
+                        }`}
+                      >
+                        {copiedPrompt === example ? copy.aiGuide.copied : copy.aiGuide.copy}
                       </span>
                     </button>
                   ))}
@@ -389,14 +544,14 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-5 relative min-h-[240px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-950">
+            <div className="lg:col-span-5 relative min-h-[240px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-950 group">
               {!aiImageBroken && (
                 <img
                   src={aiShowcaseImg}
-                  alt="Sun’iy intellekt vizual modeli"
+                  alt="AI visual"
                   referrerPolicy="no-referrer"
                   onError={() => setAiImageBroken(true)}
-                  className="w-full h-full object-cover object-center"
+                  className="w-full h-full object-cover object-center transition-transform duration-700 group-hover:scale-105"
                 />
               )}
               <div
@@ -406,16 +561,16 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
               <div className="absolute inset-x-0 bottom-0 p-5 text-white flex items-center justify-between gap-3">
                 <div>
                   <p className="font-mono text-xs text-white/75 tabular-nums">
-                    {String(activeTopicIndex + 1).padStart(2, '0')} / {String(siteConfig.aiTopics.length).padStart(2, '0')}
+                    {String(activeTopicIndex + 1).padStart(2, '0')} / {String(activeTopics.length).padStart(2, '0')}
                   </p>
                   <p className="text-sm font-bold">{activeTopic.shortLabel}</p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => onNavigate('chat')}
+                  onClick={() => handleAction('chat')}
                   className="nexus-btn-press px-3.5 py-2 text-xs font-semibold rounded-lg bg-white text-slate-900 hover:bg-slate-100 transition-colors whitespace-nowrap"
                 >
-                  AI da sinash
+                  {isPublic ? copy.aiGuide.tryPublic : copy.aiGuide.tryAuth}
                 </button>
               </div>
             </div>
@@ -424,69 +579,30 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
       </section>
 
       {/* 4. Platform Capabilities Bento Grid */}
-      <section className="space-y-4">
+      <section className="nexus-reveal space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-              Platforma imkoniyatlari
+              {copy.capabilities.heading}
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Har bir modul to‘g‘ridan-to‘g‘ri ishlaydigan vositaga ulangan.
+              {copy.capabilities.subheading}
             </p>
           </div>
         </div>
 
         <div className="grid md:grid-cols-12 gap-4">
-          {[
-            {
-              span: 'md:col-span-7',
-              icon: Film,
-              title: 'Telegram Post, Rasm va 9:16 Video Studiyasi',
-              desc: 'Rasmlardan yoki qisqa videolardan 8 xil silliq effekt, trend musiqa va haqiqiy H.264 MP4 formatida Telegram uchun tayyor videolar yarating. Rasmiy CapCut shablon havolalari bilan birga ishlaydi.',
-              cta: 'Studiyani ochish',
-              target: 'console' as ShowcaseNavTarget,
-            },
-            {
-              span: 'md:col-span-5',
-              icon: Mic,
-              title: 'Jonli O‘zbek AI Ovoz',
-              desc: 'Tabiiy Madina va Sardor ovozlari bilan yozmasdan suhbatlashing va ovozli buyruqlar yuboring.',
-              cta: 'AI suhbatga o‘tish',
-              target: 'chat' as ShowcaseNavTarget,
-            },
-            {
-              span: 'md:col-span-4',
-              icon: BarChart3,
-              title: 'Avtomatik Hisobot va Grafik',
-              desc: 'Har kuni soat 07:00 da obunachilar statistikasi va PNG grafik Telegramga yuboriladi.',
-              cta: 'Statistikani ko‘rish',
-              target: 'admin' as ShowcaseNavTarget,
-            },
-            {
-              span: 'md:col-span-4',
-              icon: ShieldCheck,
-              title: 'Yopiq Xavfsizlik va 30 kunlik Sessiya',
-              desc: 'Har bir kirish serverda tasdiqlanadi. Chiqish tugmasi bosilmaguncha qaytadan login so‘ralmaydi.',
-              cta: 'Adminlarni boshqarish',
-              target: 'admin' as ShowcaseNavTarget,
-            },
-            {
-              span: 'md:col-span-4',
-              icon: Layers,
-              title: 'Tizim Arxitekturasi va Kod',
-              desc: 'Python, React va Express backend tuzilmasini ko‘ring hamda loyihani .zip qilib yuklab oling.',
-              cta: 'Arxitekturani ochish',
-              target: 'architecture' as ShowcaseNavTarget,
-            },
-          ].map((cap) => {
-            const Icon = cap.icon;
+          {copy.capabilities.items.map((cap, idx) => {
+            const Icon = CAP_ICONS[idx % CAP_ICONS.length];
+            const spanClass =
+              cap.span === 'wide' ? 'md:col-span-7' : cap.span === 'side' ? 'md:col-span-5' : 'md:col-span-4';
             return (
               <div
                 key={cap.title}
-                className={`${cap.span} nexus-card-lift flex flex-col justify-between p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800`}
+                className={`${spanClass} nexus-card-lift group flex flex-col justify-between p-5 sm:p-6 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-800`}
               >
                 <div className="space-y-3">
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${accent.softBg} ${accent.primaryText}`}>
+                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 ${accent.softBg} ${accent.primaryText}`}>
                     <Icon className="w-5 h-5" />
                   </div>
                   <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white leading-snug">
@@ -499,11 +615,11 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
                 <div className="pt-5">
                   <button
                     type="button"
-                    onClick={() => onNavigate(cap.target)}
+                    onClick={() => handleAction(cap.target)}
                     className={`nexus-btn-press inline-flex items-center gap-1.5 text-xs font-semibold hover:underline ${accent.primaryText}`}
                   >
-                    <span>{cap.cta}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <span>{isPublic ? copy.capabilities.openPublic : cap.cta}</span>
+                    <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-1" />
                   </button>
                 </div>
               </div>
@@ -513,15 +629,15 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
       </section>
 
       {/* 5. Advantages */}
-      <section className="space-y-4">
+      <section className="nexus-reveal space-y-4">
         <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          Platforma afzalliklari
+          {copy.advantages.heading}
         </h2>
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {siteConfig.home.advantages.map((adv, idx) => (
+          {advantagesList.map((adv, idx) => (
             <div
               key={`${idx}-${adv.title}`}
-              className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2"
+              className="nexus-card-lift p-5 rounded-2xl bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200 dark:border-slate-800 space-y-2"
             >
               <span className={`font-mono text-xs font-bold tabular-nums ${accent.primaryText}`}>
                 0{idx + 1}
@@ -538,38 +654,59 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
       </section>
 
       {/* 6. Modern Footer */}
-      <footer className="pt-8 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-5 text-xs text-slate-500 dark:text-slate-400">
+      <footer className="nexus-reveal pt-8 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-5 text-xs text-slate-500 dark:text-slate-400">
         <div className="space-y-1">
           <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
             NEXUS AI MANAGER
           </p>
           <p>
-            © {new Date().getFullYear()} Barcha huquqlar himoyalangan · Telegram AI ekotizimi
+            © {new Date().getFullYear()} {copy.footer.copyright}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          <button
-            type="button"
-            onClick={() => onNavigate('chat')}
-            className="hover:text-slate-900 dark:hover:text-white transition-colors"
-          >
-            AI Suhbat
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('console')}
-            className="hover:text-slate-900 dark:hover:text-white transition-colors"
-          >
-            Studio
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('admin')}
-            className="hover:text-slate-900 dark:hover:text-white transition-colors"
-          >
-            Admin Panel
-          </button>
+          {isPublic ? (
+            <>
+              <button
+                type="button"
+                onClick={scrollToAiGuide}
+                className="hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                {copy.footer.aboutLink}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAction('chat')}
+                className={`font-semibold hover:underline ${accent.primaryText}`}
+              >
+                {copy.footer.loginLink}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => handleAction('chat')}
+                className="hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                {copy.footer.chatLink}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAction('console')}
+                className="hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                {copy.footer.studioLink}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAction('admin')}
+                className="hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                {copy.footer.adminLink}
+              </button>
+            </>
+          )}
           <a
             href={formatPhoneHref(phoneNumber)}
             className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200 hover:underline"

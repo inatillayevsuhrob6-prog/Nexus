@@ -12,6 +12,7 @@ import {
   Sun,
 } from 'lucide-react';
 import type { AppLang, Translations } from '../i18n';
+import { SHOWCASE_I18N } from '../lib/showcaseI18n';
 import { DEFAULT_SITE_CONFIG, formatPhoneHref, type SiteConfig } from '../lib/siteConfig';
 
 export interface AuthOwnerProfile {
@@ -38,6 +39,7 @@ interface LockScreenProps {
   hasBotToken: boolean;
   botUsername: string | null;
   telegramDeniedError: string | null;
+  onBackToShowcase?: () => void;
   onAuthenticated: (token: string, user: AuthOwnerProfile) => void;
 }
 
@@ -66,6 +68,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   bootstrapRequired,
   botUsername,
   telegramDeniedError,
+  onBackToShowcase,
   onAuthenticated,
 }) => {
   const cfg = siteConfig ?? DEFAULT_SITE_CONFIG;
@@ -271,11 +274,23 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       </div>
 
       <header className="relative z-10 h-14 px-4 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 font-display font-bold text-sm sm:text-base tracking-tight whitespace-nowrap shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shadow-sm shadow-rose-600/25">
-            <Lock className="w-3.5 h-3.5 shrink-0" />
+        <div className="flex items-center gap-3 min-w-0">
+          {onBackToShowcase && !telegramDeniedError && (
+            <button
+              type="button"
+              onClick={onBackToShowcase}
+              className="nexus-btn-press inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{SHOWCASE_I18N[lang].nav.backToSite}</span>
+            </button>
+          )}
+          <div className="flex items-center gap-2.5 font-display font-bold text-sm sm:text-base tracking-tight whitespace-nowrap shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shadow-sm shadow-rose-600/25">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+            </div>
+            <span>NEXUS AI MANAGER</span>
           </div>
-          <span>NEXUS AI MANAGER</span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

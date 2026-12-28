@@ -192,6 +192,204 @@
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
 }
 
+@keyframes nexus-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes nexus-wave-bar {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes nexus-aurora {
+  0%, 100% {
+    transform: translate3d(-4%, -2%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.08);
+  }
+}
+
+@keyframes nexus-sweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+@keyframes nexus-pop-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes nexus-sparkle-fly {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0.2);
+  }
+}
+
+@keyframes nexus-robot-spin {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.18);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@keyframes nexus-thruster {
+  0%, 100% {
+    transform: scaleY(0.85);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1.25);
+    opacity: 0.95;
+  }
+}
+
+@keyframes nexus-eye-blink {
+  0%, 92%, 100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes nexus-hand-wave {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes nexus-antenna-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.32);
+    opacity: 1;
+  }
+}
+
+.nexus-anim-enabled .nexus-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: nexus-marquee 28s linear infinite;
+}
+
+.nexus-anim-enabled .nexus-marquee-wrap:hover .nexus-marquee-track {
+  animation-play-state: paused;
+}
+
+.nexus-anim-enabled .nexus-wave-bar {
+  transform-origin: center bottom;
+  animation: nexus-wave-bar 1.15s ease-in-out infinite;
+}
+
+.nexus-anim-enabled .nexus-aurora {
+  animation: nexus-aurora 11s ease-in-out infinite;
+}
+
+.nexus-anim-enabled .nexus-sweep-btn {
+  position: relative;
+  overflow: hidden;
+}
+
+.nexus-anim-enabled .nexus-sweep-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  animation: nexus-sweep 3.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.nexus-pop-in {
+  animation: nexus-pop-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.nexus-sparkle {
+  animation: nexus-sparkle-fly 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.nexus-robot-spin {
+  animation: nexus-robot-spin 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nexus-thruster {
+  transform-origin: center top;
+  animation: nexus-thruster 0.28s ease-in-out infinite;
+}
+
+.nexus-eye-blink {
+  transform-origin: center 35px;
+  animation: nexus-eye-blink 4.2s ease-in-out infinite;
+}
+
+.nexus-hand-wave {
+  animation: nexus-hand-wave 1.6s ease-in-out infinite;
+}
+
+.nexus-antenna-pulse {
+  transform-origin: 40px 5px;
+  animation: nexus-antenna-pulse 1.5s ease-in-out infinite;
+}
+
+.nexus-anim-enabled .nexus-card-lift:hover {
+  transform: translateY(-4px) scale(1.01);
+  box-shadow: 0 18px 36px -18px rgba(15, 23, 42, 0.2);
+}
+
+.dark .nexus-anim-enabled .nexus-card-lift:hover {
+  box-shadow: 0 20px 40px -16px rgba(0, 0, 0, 0.55);
+}
+
+.nexus-reveal {
+  opacity: 0;
+  transform: translateY(22px) scale(0.985);
+  transition: opacity 0.65s cubic-bezier(0.16, 1, 0.3, 1), transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.nexus-reveal.nexus-visible,
+:not(.nexus-anim-enabled) .nexus-reveal {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nexus-red-ring-1,
   .nexus-red-ring-2,
@@ -204,8 +402,16 @@
   .nexus-float,
   .nexus-orbit,
   .nexus-orbit-reverse,
+  .nexus-marquee-track,
+  .nexus-wave-bar,
+  .nexus-aurora,
+  .nexus-sweep-btn::after,
   .nexus-skeleton::after {
     animation: none !important;
+  }
+  .nexus-reveal {
+    opacity: 1 !important;
+    transform: none !important;
   }
   .nexus-card-lift:hover,
   .nexus-btn-press:active {

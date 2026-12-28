@@ -5,6 +5,7 @@ import {
   Home,
   Layers,
   Lock,
+  LogIn,
   MessageSquare,
   Moon,
   Settings2,
@@ -17,10 +18,13 @@ import { ArchitectureView } from './components/ArchitectureView';
 import { CodebaseExplorer } from './components/CodebaseExplorer';
 import { HomeShowcaseView } from './components/HomeShowcaseView';
 import { InteractiveConsole } from './components/InteractiveConsole';
+import { InteractiveRobotCompanion } from './components/InteractiveRobotCompanion';
+import { LiveNeuralBackdrop } from './components/LiveNeuralBackdrop';
 import { LockScreen, type AuthOwnerProfile } from './components/LockScreen';
 import { OwnerManagerModal } from './components/OwnerManagerModal';
 import { WebChatView } from './components/WebChatView';
 import { I18N, type AppLang } from './i18n';
+import { SHOWCASE_I18N } from './lib/showcaseI18n';
 import {
   ACCENT_THEME_MAP,
   DEFAULT_SITE_CONFIG,
@@ -51,7 +55,8 @@ interface TelegramWebAppWindow extends Window {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('chat');
+  const [showLoginGate, setShowLoginGate] = useState<boolean>(false);
   const [requestedFile, setRequestedFile] = useState<string>('app/main.py');
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -100,6 +105,7 @@ export default function App() {
     const tokenToRevoke = authToken;
     setAuthToken(null);
     setAuthUser(null);
+    setShowLoginGate(false);
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
     } catch {
@@ -296,36 +302,125 @@ export default function App() {
   };
 
   const t = I18N[lang];
-
+  const sc = SHOWCASE_I18N[lang];
   const accent = ACCENT_THEME_MAP[siteConfig.design.accent] ?? ACCENT_THEME_MAP.blue;
 
   if (!authToken || !authUser) {
+    const mustShowLock = showLoginGate || Boolean(telegramDeniedError);
+
+    if (mustShowLock) {
+      return (
+        <>
+          <LiveNeuralBackdrop
+            accent={siteConfig.design.accent}
+            darkMode={darkMode}
+            enabled={siteConfig.design.animationsEnabled && siteConfig.design.cursorEffectEnabled}
+          />
+          <LockScreen
+            lang={lang}
+            onLangChange={handleLangChange}
+            darkMode={darkMode}
+            onToggleTheme={toggleTheme}
+            t={t.lock}
+            siteConfig={siteConfig}
+            checking={authChecking}
+            bootstrapRequired={bootstrapRequired}
+            hasBotToken={hasBotToken}
+            botUsername={botUsername}
+            telegramDeniedError={telegramDeniedError}
+            onBackToShowcase={() => setShowLoginGate(false)}
+            onAuthenticated={(token, user) => {
+              try {
+                localStorage.setItem(SESSION_STORAGE_KEY, token);
+              } catch {
+                // Ignore storage errors
+              }
+              setAuthToken(token);
+              setAuthUser(user);
+              setShowLoginGate(false);
+              setActiveTab('chat');
+              setTelegramDeniedError(null);
+              if (user.fullName) setTgUserName(user.fullName);
+            }}
+          />
+        </>
+      );
+    }
+
     return (
-      <LockScreen
-        lang={lang}
-        onLangChange={handleLangChange}
-        darkMode={darkMode}
-        onToggleTheme={toggleTheme}
-        t={t.lock}
-        siteConfig={siteConfig}
-        checking={authChecking}
-        bootstrapRequired={bootstrapRequired}
-        hasBotToken={hasBotToken}
-        botUsername={botUsername}
-        telegramDeniedError={telegramDeniedError}
-        onAuthenticated={(token, user) => {
-          try {
-            localStorage.setItem(SESSION_STORAGE_KEY, token);
-          } catch {
-            // Ignore storage errors
-          }
-          setAuthToken(token);
-          setAuthUser(user);
-          setActiveTab('home');
-          setTelegramDeniedError(null);
-          if (user.fullName) setTgUserName(user.fullName);
-        }}
-      />
+      <div
+        className={`relative min-h-screen overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col ${
+          siteConfig.design.animationsEnabled ? 'nexus-anim-enabled' : ''
+        }`}
+      >
+        <LiveNeuralBackdrop
+          accent={siteConfig.design.accent}
+          darkMode={darkMode}
+          enabled={siteConfig.design.animationsEnabled}
+        />
+        <InteractiveRobotCompanion
+          lang={lang}
+          accent={siteConfig.design.accent}
+          enabled={siteConfig.design.animationsEnabled}
+          cursorEffectEnabled={siteConfig.design.cursorEffectEnabled}
+        />
+        <header className="h-14 sm:h-16 px-4 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md flex items-center justify-between gap-2 sticky top-0 z-30">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0 ${accent.primaryBg}`}>
+              <Lock className="w-3.5 h-3.5" />
+            </div>
+            <span className="font-display font-bold text-sm sm:text-base tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate">
+              NEXUS AI MANAGER
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md border border-slate-200 dark:border-slate-700">
+              {(['uz', 'ru', 'en'] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => handleLangChange(code)}
+                  className={`nexus-btn-press px-2 py-1 text-[11px] font-semibold rounded uppercase transition-colors ${
+                    lang === code
+                      ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={t.shell.toggleThemeAria}
+              className="nexus-btn-press inline-flex items-center justify-center w-8 h-8 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowLoginGate(true)}
+              className={`nexus-sweep-btn nexus-btn-press inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold text-white rounded-lg shadow-sm transition-colors whitespace-nowrap ${accent.primaryBg} ${accent.primaryHover}`}
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>{sc.nav.signIn}</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="relative z-10 flex-1 px-4 py-6 sm:px-6 sm:py-8 max-w-[1280px] w-full mx-auto">
+          <HomeShowcaseView
+            lang={lang}
+            siteConfig={siteConfig}
+            isPublic={true}
+            onRequestLogin={() => setShowLoginGate(true)}
+          />
+        </main>
+      </div>
     );
   }
 
@@ -357,10 +452,10 @@ export default function App() {
 
   const tabMeta: Record<ActiveTab, { label: string; shortLabel: string; title: string; subtitle: string }> = {
     home: {
-      label: 'Bosh sahifa',
-      shortLabel: 'Bosh',
-      title: 'NEXUS AI MANAGER',
-      subtitle: 'Sun’iy intellekt, Telegram boshqaruvi va kontent studiyasi.',
+      label: sc.nav.home,
+      shortLabel: sc.nav.homeShort,
+      title: sc.nav.homeTitle,
+      subtitle: sc.nav.homeSubtitle,
     },
     chat: {
       label: t.tabs.chat,
@@ -375,10 +470,10 @@ export default function App() {
       subtitle: t.tabs.consoleSubtitle,
     },
     admin: {
-      label: 'Admin Panel',
-      shortLabel: 'Admin',
-      title: 'Admin CMS va Sayt Boshqaruvi',
-      subtitle: 'Kirish rasmi, matnlar, AI qo‘llanmasi, dizayn, adminlar va jonli statistika.',
+      label: sc.nav.admin,
+      shortLabel: sc.nav.adminShort,
+      title: sc.nav.adminTitle,
+      subtitle: sc.nav.adminSubtitle,
     },
     codebase: {
       label: t.tabs.codebase,
@@ -395,10 +490,10 @@ export default function App() {
   };
 
   const navItems: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
-    { id: 'home', label: 'Bosh sahifa', shortLabel: 'Bosh', icon: <Home className="w-4 h-4 shrink-0" /> },
+    { id: 'home', label: sc.nav.home, shortLabel: sc.nav.homeShort, icon: <Home className="w-4 h-4 shrink-0" /> },
     { id: 'chat', label: t.tabs.chat, shortLabel: t.tabs.chatShort, icon: <MessageSquare className="w-4 h-4 shrink-0" /> },
     { id: 'console', label: t.tabs.console, shortLabel: t.tabs.consoleShort, icon: <TerminalSquare className="w-4 h-4 shrink-0" /> },
-    { id: 'admin', label: 'Admin Panel', shortLabel: 'Admin', icon: <Settings2 className="w-4 h-4 shrink-0" /> },
+    { id: 'admin', label: sc.nav.admin, shortLabel: sc.nav.adminShort, icon: <Settings2 className="w-4 h-4 shrink-0" /> },
     { id: 'codebase', label: t.tabs.codebase, shortLabel: t.tabs.codebaseShort, icon: <Code2 className="w-4 h-4 shrink-0" /> },
     { id: 'architecture', label: t.tabs.architecture, shortLabel: t.tabs.architectureShort, icon: <Layers className="w-4 h-4 shrink-0" /> },
   ];
@@ -407,12 +502,23 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row ${
+      className={`relative min-h-screen overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row ${
         siteConfig.design.animationsEnabled ? 'nexus-anim-enabled' : ''
       }`}
     >
+      <LiveNeuralBackdrop
+        accent={siteConfig.design.accent}
+        darkMode={darkMode}
+        enabled={siteConfig.design.animationsEnabled && siteConfig.design.cursorEffectEnabled}
+      />
+      <InteractiveRobotCompanion
+        lang={lang}
+        accent={siteConfig.design.accent}
+        enabled={siteConfig.design.animationsEnabled}
+        cursorEffectEnabled={siteConfig.design.cursorEffectEnabled}
+      />
       {/* Desktop Sidebar Navigation */}
-      <aside className="hidden lg:flex w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex-col justify-between">
+      <aside className="relative z-10 hidden lg:flex w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md flex-col justify-between">
         <div>
           <button
             type="button"
@@ -563,6 +669,7 @@ export default function App() {
 
           {activeTab === 'home' && (
             <HomeShowcaseView
+              lang={lang}
               siteConfig={siteConfig}
               authUser={authUser}
               stats={siteStats}
