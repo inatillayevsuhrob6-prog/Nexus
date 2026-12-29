@@ -13,7 +13,7 @@ import { promisify } from 'util';
 import JSZip from 'jszip';
 
 const execFileAsync = promisify(execFile);
-import { createServer as createViteServer } from 'vite';
+import { build as viteBuild, createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import ffmpegStaticPath from 'ffmpeg-static';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
@@ -8447,29 +8447,106 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-    const candidateDistDirs = [
-      path.resolve(process.cwd(), 'dist'),
-      path.resolve(moduleDir, 'dist'),
-    ];
-    const distDir =
-      candidateDistDirs.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ??
-      candidateDistDirs[0];
-    const indexHtmlPath = path.join(distDir, 'index.html');
-    if (!fs.existsSync(indexHtmlPath)) {
-      console.error(
-        `[NEXUS] Production build topilmadi (${indexHtmlPath}). Serverda "npm run build" bajaring.`
+    const candidateProjectRoots = Array.from(
+      new Set(
+        [
+          process.cwd(),
+          moduleDir,
+          path.resolve(moduleDir, '..'),
+          path.resolve(RUNTIME_DATA_DIR, '..'),
+        ].map((d) => path.resolve(d))
+      )
+    );
+    const findExistingDistDir = (): string | null => {
+      for (const root of candidateProjectRoots) {
+        const candidate = path.join(root, 'dist');
+        if (fs.existsSync(path.join(candidate, 'index.html'))) {
+          return candidate;
+        }
+      }
+      return null;
+    };
+
+    let activeDistDir: string | null = findExistingDistDir();
+    let staticMiddleware: express.RequestHandler | null = activeDistDir
+      ? express.static(activeDistDir)
+      : null;
+
+    if (!activeDistDir) {
+      const sourceRoot = candidateProjectRoots.find(
+        (root) =>
+          fs.existsSync(path.join(root, 'index.html')) &&
+          fs.existsSync(path.join(root, 'src'))
       );
+      if (sourceRoot) {
+        try {
+          console.log(
+            `[NEXUS] Production build (dist/index.html) topilmadi — avtomatik build boshlandi (${sourceRoot})...`
+          );
+          const cfgFile = path.join(sourceRoot, 'vite.config.ts');
+          await viteBuild({
+            root: sourceRoot,
+            configFile: fs.existsSync(cfgFile) ? cfgFile : undefined,
+            mode: 'production',
+            build: {
+              outDir: path.join(sourceRoot, 'dist'),
+              emptyOutDir: true,
+            },
+          });
+          activeDistDir = findExistingDistDir();
+          if (activeDistDir) {
+            staticMiddleware = express.static(activeDistDir);
+            console.log(`[NEXUS] Avtomatik frontend build tayyor: ${activeDistDir}`);
+          } else {
+            console.error(
+              `[NEXUS] Vite build tugadi, lekin dist/index.html topilmadi. Tekshirilgan yo‘llar: ${candidateProjectRoots.join(', ')}`
+            );
+          }
+        } catch (err) {
+          console.error(
+            `[NEXUS] Avtomatik frontend build xatoligi (${sourceRoot}):`,
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      } else {
+        console.error(
+          `[NEXUS] Production build (dist/index.html) va manba (index.html + src) topilmadi. Tekshirilgan yo‘llar: ${candidateProjectRoots.join(', ')}`
+        );
+      }
     }
-    app.use(express.static(distDir));
+
+    const syncStaticDir = (): string | null => {
+      const found = findExistingDistDir();
+      if (found && (found !== activeDistDir || !staticMiddleware)) {
+        activeDistDir = found;
+        staticMiddleware = express.static(found);
+      }
+      return found;
+    };
+
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (!staticMiddleware) {
+        syncStaticDir();
+      }
+      if (staticMiddleware) {
+        staticMiddleware(req, res, next);
+        return;
+      }
+      next();
+    });
+
     app.get('*', (_req: Request, res: Response) => {
-      if (!fs.existsSync(indexHtmlPath)) {
+      const found = syncStaticDir();
+      if (!found) {
         res
           .status(503)
           .type('text/plain; charset=utf-8')
-          .send('Frontend build (dist/index.html) topilmadi. Serverda "npm run build" bajarib, Restart bosing.');
+          .send(
+            'Frontend build (dist/index.html) topilmadi. Serverda "npm run build" bajarib, Restart bosing.'
+          );
         return;
       }
-      res.sendFile(indexHtmlPath, (err) => {
+      res.sendFile(path.join(found, 'index.html'), (err) => {
         if (err && !res.headersSent) {
           res
             .status(500)
