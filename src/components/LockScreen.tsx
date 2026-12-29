@@ -92,6 +92,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [showOwnerLogin, setShowOwnerLogin] = useState<boolean>(false);
   const [telegramIdInput, setTelegramIdInput] = useState<string>('');
   const [requestId, setRequestId] = useState<string | null>(null);
+  const [deliveryMode, setDeliveryMode] = useState<'self' | 'owner_approval'>('self');
   const [codeInput, setCodeInput] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -154,13 +155,19 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ telegramId: numId }),
       });
-      const data = await parseJsonSafe<{ ok?: boolean; requestId?: string; error?: string }>(res);
+      const data = await parseJsonSafe<{
+        ok?: boolean;
+        requestId?: string;
+        deliveryMode?: 'self' | 'owner_approval';
+        error?: string;
+      }>(res);
       if (!res.ok || !data.requestId) {
         if (res.status === 403 || res.status === 401) {
           throw new Error(t.accessDeniedTitle);
         }
         throw new Error(data.error || t.accessDeniedTitle);
       }
+      setDeliveryMode(data.deliveryMode === 'owner_approval' ? 'owner_approval' : 'self');
       setRequestId(data.requestId);
       setCodeInput('');
     } catch (err) {
@@ -603,11 +610,19 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 space-y-1.5">
                   <div className="flex items-start gap-2 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
                     <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{t.codeSentHint(botUsername)}</span>
+                    <span>
+                      {deliveryMode === 'owner_approval'
+                        ? 'Tasdiqlash kodi tizim egalariga yuborildi. Kodni kiriting yoki tasdiqlashlarini kuting.'
+                        : t.codeSentHint(botUsername)}
+                    </span>
                   </div>
                   <p className="text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
                     <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
-                    <span>{t.waitingTelegramConfirm}</span>
+                    <span>
+                      {deliveryMode === 'owner_approval'
+                        ? 'Tizim egalarining tasdiqlashi kutilmoqda...'
+                        : t.waitingTelegramConfirm}
+                    </span>
                   </p>
                 </div>
 

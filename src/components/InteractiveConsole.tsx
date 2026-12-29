@@ -256,7 +256,9 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [withImage, setWithImage] = useState<boolean>(true);
   const [generating, setGenerating] = useState<boolean>(false);
   const [genError, setGenError] = useState<string | null>(null);
+  const isSuperAdminUser = Boolean(authUser.isSuperAdmin ?? authUser.source === 'env');
   const [channels, setChannels] = useState<ConnectedChannel[]>(() => {
+    if (!isSuperAdminUser) return [];
     try {
       const raw = localStorage.getItem(SAVED_CHANNELS_STORAGE_KEY);
       if (raw) {
@@ -268,8 +270,8 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     }
     return [];
   });
-  const [selectedChannelId, setSelectedChannelId] = useState<string>(
-    () => readSavedConsole().selectedChannelId ?? ''
+  const [selectedChannelId, setSelectedChannelId] = useState<string>(() =>
+    isSuperAdminUser ? readSavedConsole().selectedChannelId ?? '' : ''
   );
   const [channelInput, setChannelInput] = useState<string>('');
   const [connectingChannel, setConnectingChannel] = useState<boolean>(false);
@@ -554,15 +556,20 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     }
   };
 
-  const saveChannelsBackup = useCallback((list: ConnectedChannel[]) => {
-    try {
-      localStorage.setItem(SAVED_CHANNELS_STORAGE_KEY, JSON.stringify(list));
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
+  const saveChannelsBackup = useCallback(
+    (list: ConnectedChannel[]) => {
+      if (!isSuperAdminUser) return;
+      try {
+        localStorage.setItem(SAVED_CHANNELS_STORAGE_KEY, JSON.stringify(list));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [isSuperAdminUser]
+  );
 
   const readChannelsBackup = useCallback((): ConnectedChannel[] => {
+    if (!isSuperAdminUser) return [];
     try {
       const raw = localStorage.getItem(SAVED_CHANNELS_STORAGE_KEY);
       if (raw) {
@@ -573,7 +580,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       // Ignore storage errors
     }
     return [];
-  }, []);
+  }, [isSuperAdminUser]);
 
   const refreshOverview = useCallback(async () => {
     try {
@@ -592,9 +599,29 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       const res = await authFetch('/api/studio/channels');
       const data = await parseApiJson<{ channels?: ConnectedChannel[] }>(res);
       let serverList = res.ok && Array.isArray(data.channels) ? data.channels : [];
+
+      if (!isSuperAdminUser) {
+        // Non-super accounts MUST strictly follow server-side channel permissions (no local cache merge!)
+        setChannels(serverList);
+        try {
+          localStorage.removeItem(SAVED_CHANNELS_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+        setSelectedChannelId((prev) =>
+          serverList.length === 0
+            ? ''
+            : prev && serverList.some((c) => String(c.chatId) === prev)
+              ? prev
+              : String(serverList[0].chatId)
+        );
+        void refreshOverview();
+        return;
+      }
+
       const localBackup = readChannelsBackup();
 
-      // Merge local backup + server list so saved channels never vanish across restarts
+      // Merge local backup + server list for founding super-admins so saved channels never vanish across restarts
       const mergedMap = new Map<number, ConnectedChannel>();
       for (const ch of localBackup) mergedMap.set(ch.chatId, ch);
       for (const ch of serverList) mergedMap.set(ch.chatId, ch);
@@ -634,12 +661,14 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             ? prev
             : String(finalList[0].chatId)
         );
+      } else {
+        setSelectedChannelId('');
       }
       void refreshOverview();
     } catch {
       // Preserve existing channels on transient error
     }
-  }, [authFetch, readChannelsBackup, saveChannelsBackup, refreshOverview]);
+  }, [authFetch, isSuperAdminUser, readChannelsBackup, saveChannelsBackup, refreshOverview]);
 
   const handleConnectChannel = async () => {
     const identifier = channelInput.trim();

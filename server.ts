@@ -1483,6 +1483,9 @@ interface PendingOtpRequest {
   completedStatus?: 'approved' | 'denied';
   chatId?: number;
   messageId?: number;
+  approverIds?: number[];
+  ownerMessages?: Array<{ chatId: number; messageId: number }>;
+  deliveryMode?: 'self' | 'owner_approval';
   attempts: number;
   expiresAt: number;
 }
@@ -1634,6 +1637,52 @@ async function finalizeAuthTelegramMessage(
   } catch {
     // Non-fatal
   }
+}
+
+function revokeAllSessionsForUser(targetId: number): number {
+  let count = 0;
+  for (const [tok, sess] of ownerSessions.entries()) {
+    if (sess.telegramId === targetId) {
+      if (sess.sessionId) revokedSessionIds.add(sess.sessionId);
+      ownerSessions.delete(tok);
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function isAuthorizedOtpApprover(reqItem: PendingOtpRequest, actorId: number): boolean {
+  if (!Number.isInteger(actorId) || actorId <= 0) return false;
+  if (Array.isArray(reqItem.approverIds) && reqItem.approverIds.length > 0) {
+    return reqItem.approverIds.includes(actorId);
+  }
+  return reqItem.telegramId === actorId;
+}
+
+async function finalizeAllPendingAuthMessages(
+  token: string,
+  reqItem: PendingOtpRequest,
+  text?: string
+): Promise<void> {
+  const targets: Array<{ chatId: number; messageId: number }> = [];
+  if (Array.isArray(reqItem.ownerMessages) && reqItem.ownerMessages.length > 0) {
+    for (const ref of reqItem.ownerMessages) {
+      if (ref && Number.isInteger(ref.chatId) && Number.isInteger(ref.messageId)) {
+        targets.push(ref);
+      }
+    }
+  } else if (reqItem.chatId && reqItem.messageId) {
+    targets.push({ chatId: reqItem.chatId, messageId: reqItem.messageId });
+  }
+  await Promise.all(
+    targets.map((ref) =>
+      finalizeAuthTelegramMessage(token, {
+        chatId: ref.chatId,
+        messageId: ref.messageId,
+        text,
+      })
+    )
+  );
 }
 
 function extractBearerToken(req: Request): string | null {
@@ -3844,23 +3893,29 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                     text: '⚠️ Bu so‘rov boshqa serverga tegishli (eski Render/previewni o‘chiring). 6 xonali kodni saytga kiriting.',
                     show_alert: true,
                   });
+                } else if (!isAuthorizedOtpApprover(reqItem, cb.from.id)) {
+                  await tgCall('answerCallbackQuery', {
+                    callback_query_id: cb.id,
+                    text: '⛔ Bu so‘rovni tasdiqlash huquqingiz yo‘q.',
+                    show_alert: true,
+                  });
                 } else if (reqItem.completed && reqItem.completedStatus === 'approved') {
                   await tgCall('answerCallbackQuery', {
                     callback_query_id: cb.id,
                     text: '✅ Allaqachon tasdiqlangan.',
                   });
-                  await finalizeAuthTelegramMessage(token, {
-                    chatId,
-                    messageId,
-                    text: '✅ <b>Saytga kirish tasdiqlangan.</b>',
-                  });
-                } else if (reqItem.telegramId !== cb.from.id || reqItem.expiresAt <= Date.now() || reqItem.deniedViaTelegram) {
+                  await finalizeAllPendingAuthMessages(
+                    token,
+                    reqItem,
+                    '✅ <b>Saytga kirish tasdiqlangan.</b>'
+                  );
+                } else if (reqItem.expiresAt <= Date.now() || reqItem.deniedViaTelegram) {
                   await tgCall('answerCallbackQuery', {
                     callback_query_id: cb.id,
                     text: '⏳ Muddati tugagan. Saytdan yangi kod oling.',
                     show_alert: true,
                   });
-                  await finalizeAuthTelegramMessage(token, { chatId, messageId });
+                  await finalizeAllPendingAuthMessages(token, reqItem);
                 } else {
                   reqItem.approvedViaTelegram = true;
                   saveRuntimeChannels();
@@ -3868,11 +3923,15 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                     callback_query_id: cb.id,
                     text: '✅ Tasdiqlandi!',
                   });
-                  await finalizeAuthTelegramMessage(token, {
-                    chatId,
-                    messageId,
-                    text: '✅ <b>Saytga kirish tasdiqlandi.</b>',
-                  });
+                  const targetLabel =
+                    reqItem.deliveryMode === 'owner_approval'
+                      ? `\n👤 Foydalanuvchi ID: <code>${reqItem.telegramId}</code>`
+                      : '';
+                  await finalizeAllPendingAuthMessages(
+                    token,
+                    reqItem,
+                    `✅ <b>Saytga kirish tasdiqlandi.</b>${targetLabel}`
+                  );
                 }
                 continue;
               }
@@ -3888,7 +3947,15 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                   });
                   continue;
                 }
-                if (reqItem.telegramId === cb.from.id && !reqItem.completed) {
+                if (!isAuthorizedOtpApprover(reqItem, cb.from.id)) {
+                  await tgCall('answerCallbackQuery', {
+                    callback_query_id: cb.id,
+                    text: '⛔ Bu so‘rovni rad etish huquqingiz yo‘q.',
+                    show_alert: true,
+                  });
+                  continue;
+                }
+                if (!reqItem.completed) {
                   reqItem.deniedViaTelegram = true;
                   reqItem.completed = true;
                   reqItem.completedStatus = 'denied';
@@ -3898,11 +3965,15 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                   callback_query_id: cb.id,
                   text: '🛑 Rad etildi.',
                 });
-                await finalizeAuthTelegramMessage(token, {
-                  chatId,
-                  messageId,
-                  text: '🛑 <b>Kirish so‘rovi rad etildi.</b>',
-                });
+                const targetLabel =
+                  reqItem.deliveryMode === 'owner_approval'
+                    ? `\n👤 Foydalanuvchi ID: <code>${reqItem.telegramId}</code>`
+                    : '';
+                await finalizeAllPendingAuthMessages(
+                  token,
+                  reqItem,
+                  `🛑 <b>Kirish so‘rovi rad etildi.</b>${targetLabel}`
+                );
                 continue;
               }
 
@@ -4320,11 +4391,16 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
             }
 
             if (cmdName === '/kanal') {
-              const list = Array.from(connectedChannels.values()).filter((c) => c.connected);
+              const list = getVisibleChannelsForOwner(
+                userId,
+                Array.from(connectedChannels.values()).filter((c) => c.connected)
+              );
               if (list.length === 0) {
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
-                  text: '📭 Hozircha ulangan Telegram kanal yo‘q.\nUlash uchun: <code>/connect https://t.me/kanal_nomi</code>',
+                  text: isSuperAdminId(userId)
+                    ? '📭 Hozircha ulangan Telegram kanal yo‘q.\nUlash uchun: <code>/connect https://t.me/kanal_nomi</code>'
+                    : '📭 Sizga biriktirilgan Telegram kanal yo‘q.',
                   parse_mode: 'HTML',
                 });
               } else {
@@ -4355,7 +4431,10 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 continue;
               }
               try {
-                const activeCh = Array.from(connectedChannels.values()).filter((c) => c.connected);
+                const activeCh = getVisibleChannelsForOwner(
+                  userId,
+                  Array.from(connectedChannels.values()).filter((c) => c.connected)
+                );
                 const generated = await generateSmartChannelPost({
                   lang: botLanguage,
                   preset: 'professional',
@@ -5191,6 +5270,14 @@ async function startServer() {
       });
       return;
     }
+    // Regular users (accountType === 'user') MUST pass owner-approved OTP verification instead of Mini App auto-login
+    if (!isPanelAdminId(verified.user.id)) {
+      res.status(403).json({
+        requiresOwnerCode: true,
+        error: 'Kirish uchun 6 xonali tasdiqlash kodi kerak. Quyida Telegram ID kiriting.',
+      });
+      return;
+    }
 
     const session = issueOwnerSession(verified.user.id);
     const currentUser = await resolveTelegramOwnerProfile(verified.user.id);
@@ -5216,7 +5303,7 @@ async function startServer() {
       return;
     }
 
-    const { allowed } = getConfiguredOwners();
+    const { allowed, envIds } = getConfiguredOwners();
     if (!allowed.has(telegramId)) {
       res.status(403).json({
         error: 'Kirish huquqiga ega emassiz.',
@@ -5230,8 +5317,18 @@ async function startServer() {
       return;
     }
 
+    // Founding owners & promoted ADMIN accounts get OTP directly.
+    // Regular users ('user') NEVER receive the OTP themselves — it goes ONLY to both founding owners!
+    const isDirectAdminOtp = isPanelAdminId(telegramId);
+    const recipientIds = isDirectAdminOtp ? [telegramId] : envIds.filter((id) => id > 0);
+    if (recipientIds.length === 0) {
+      res.status(400).json({ error: 'Asosiy OWNER ID lar sozlanmagan.' });
+      return;
+    }
+
     const requestId = crypto.randomBytes(16).toString('hex');
     const code = String(crypto.randomInt(100000, 999999));
+    const deliveryMode: 'self' | 'owner_approval' = isDirectAdminOtp ? 'self' : 'owner_approval';
     const pendingObj: PendingOtpRequest = {
       requestId,
       telegramId,
@@ -5239,64 +5336,101 @@ async function startServer() {
       approvedViaTelegram: false,
       deniedViaTelegram: false,
       completed: false,
-      chatId: telegramId,
+      chatId: recipientIds[0],
+      approverIds: recipientIds,
+      ownerMessages: [],
+      deliveryMode,
       attempts: 0,
       expiresAt: now + 15 * 60_000,
     };
     pendingAuthRequests.set(requestId, pendingObj);
 
-    let msgJson: {
-      ok: boolean;
-      description?: string;
-      result?: { message_id?: number };
-    };
-    try {
-      const msgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: telegramId,
-          text:
-            `🔐 <b>NEXUS AI MANAGER — Kirish tasdiqlovi</b>\n\n` +
-            `Kod: <code>${code}</code>\n` +
-            `Yoki quyidagi tugma orqali tasdiqlang:`,
-          parse_mode: 'HTML',
-          reply_markup: {
-            inline_keyboard: [
-              [
-                { text: '✅ Tasdiqlash', callback_data: `auth_ok:${requestId}` },
-                { text: '❌ Men emasman', callback_data: `auth_deny:${requestId}` },
-              ],
-            ],
-          },
-        }),
-      });
-      const rawText = await msgRes.text();
-      msgJson = rawText
-        ? (JSON.parse(rawText) as { ok: boolean; description?: string; result?: { message_id?: number } })
-        : { ok: false, description: `Telegram HTTP ${msgRes.status}` };
-    } catch (err) {
-      pendingAuthRequests.delete(requestId);
-      const errMsg = err instanceof Error ? err.message : 'Telegram server xatosi';
-      res.status(502).json({
-        error: `Telegram bilan bog‘lanishda xatolik: ${errMsg}. Qayta urinib ko‘ring.`,
-      });
-      return;
+    let requesterLabel = `<code>${telegramId}</code>`;
+    if (!isDirectAdminOtp) {
+      try {
+        const profile = await resolveTelegramOwnerProfile(telegramId);
+        const safeName = profile.fullName
+          ? profile.fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+          : '';
+        const safeUser = profile.username
+          ? `@${profile.username.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}`
+          : '';
+        requesterLabel = `${safeName ? `<b>${safeName}</b> ` : ''}${safeUser ? `(${safeUser}) ` : ''}— ID: <code>${telegramId}</code>`;
+      } catch {
+        requesterLabel = `ID: <code>${telegramId}</code>`;
+      }
     }
-    if (!msgJson.ok) {
+
+    const messageText = isDirectAdminOtp
+      ? `🔐 <b>NEXUS AI MANAGER — Kirish tasdiqlovi</b>\n\n` +
+        `Kod: <code>${code}</code>\n` +
+        `Yoki quyidagi tugma orqali tasdiqlang:`
+      : `🛡️ <b>Foydalanuvchi kirish so‘rovi</b>\n\n` +
+        `👤 Hisob: ${requesterLabel}\n` +
+        `🔑 Tasdiqlash kodi: <code>${code}</code>\n\n` +
+        `<i>Bu kod foydalanuvchiga yuborilmadi — faqat asosiy ownerlarga yuborildi.</i>`;
+
+    const replyMarkup = {
+      inline_keyboard: [
+        [
+          { text: '✅ Tasdiqlash', callback_data: `auth_ok:${requestId}` },
+          { text: isDirectAdminOtp ? '❌ Men emasman' : '❌ Rad etish', callback_data: `auth_deny:${requestId}` },
+        ],
+      ],
+    };
+
+    const sentRefs: Array<{ chatId: number; messageId: number }> = [];
+    let lastNetworkErr: string | null = null;
+
+    await Promise.all(
+      recipientIds.map(async (recipientChatId) => {
+        try {
+          const msgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: recipientChatId,
+              text: messageText,
+              parse_mode: 'HTML',
+              reply_markup: replyMarkup,
+            }),
+          });
+          const rawText = await msgRes.text();
+          const msgJson = rawText
+            ? (JSON.parse(rawText) as { ok: boolean; description?: string; result?: { message_id?: number } })
+            : { ok: false, description: `Telegram HTTP ${msgRes.status}` };
+          if (msgJson.ok && msgJson.result?.message_id) {
+            sentRefs.push({ chatId: recipientChatId, messageId: msgJson.result.message_id });
+          }
+        } catch (err) {
+          lastNetworkErr = err instanceof Error ? err.message : 'Telegram server xatosi';
+        }
+      })
+    );
+
+    if (sentRefs.length === 0) {
       pendingAuthRequests.delete(requestId);
+      if (lastNetworkErr) {
+        res.status(502).json({
+          error: `Telegram bilan bog‘lanishda xatolik: ${lastNetworkErr}. Qayta urinib ko‘ring.`,
+        });
+        return;
+      }
       const botHint = cachedBotUsername ? ` (@${cachedBotUsername})` : '';
       res.status(400).json({
-        error: `Telegram bot${botHint} sizga kod yubora olmadi. Avval Telegramda botga /start bosing va qayta urinib ko‘ring.`,
+        error: isDirectAdminOtp
+          ? `Telegram bot${botHint} sizga kod yubora olmadi. Avval Telegramda botga /start bosing va qayta urinib ko‘ring.`
+          : `Tasdiqlash kodini yuborib bo‘lmadi. Bot${botHint} ga /start bosilganini tekshiring.`,
       });
       return;
     }
-    if (msgJson.result?.message_id) {
-      pendingObj.messageId = msgJson.result.message_id;
-    }
+
+    pendingObj.ownerMessages = sentRefs;
+    pendingObj.chatId = sentRefs[0].chatId;
+    pendingObj.messageId = sentRefs[0].messageId;
     saveRuntimeChannels();
 
-    res.json({ ok: true, requestId, expiresInSec: 900 });
+    res.json({ ok: true, requestId, expiresInSec: 900, deliveryMode });
   });
 
   app.post('/api/auth/verify-code', async (req: Request, res: Response) => {
@@ -5344,11 +5478,15 @@ async function startServer() {
     const session = issueOwnerSession(pending.telegramId);
     const botToken = getBotToken();
     if (botToken) {
-      void finalizeAuthTelegramMessage(botToken, {
-        chatId: pending.chatId ?? pending.telegramId,
-        messageId: pending.messageId,
-        text: '✅ <b>Saytga kirish tasdiqlandi.</b>',
-      });
+      const targetLabel =
+        pending.deliveryMode === 'owner_approval'
+          ? `\n👤 Foydalanuvchi ID: <code>${pending.telegramId}</code>`
+          : '';
+      void finalizeAllPendingAuthMessages(
+        botToken,
+        pending,
+        `✅ <b>Saytga kirish tasdiqlandi.</b>${targetLabel}`
+      );
     }
     const currentUser = await resolveTelegramOwnerProfile(pending.telegramId);
     res.json({ ok: true, token: session.token, currentUser });
@@ -5597,21 +5735,22 @@ async function startServer() {
       const safeFullName = addedProfile.fullName
         ? addedProfile.fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         : '';
-      // Notify new account as ADMIN (self-masked), while founding admins see real type in panel
-      void notifyOwners(
-        token,
-        [newId],
-        `👑 <b>Siz ADMIN sifatida qo‘shildingiz!</b>\n🆔 ID: <code>${newId}</code>`
-      );
-      const superNotifyIds = isRootOwnerId(actorId)
-        ? [actorId]
-        : getStealthNotificationTargets(actorId);
+      // Only notify the newly added account directly when added as ADMIN.
+      // Regular 'user' accounts stay silent on Telegram until promoted to ADMIN by founding owners!
+      if (accountType === 'admin') {
+        void notifyOwners(
+          token,
+          [newId],
+          `👑 <b>Siz ADMIN sifatida qo‘shildingiz!</b>\n🆔 ID: <code>${newId}</code>`
+        );
+      }
+      const superNotifyIds = envIds.filter((id) => id > 0);
       void notifyOwners(
         token,
         superNotifyIds,
         `${accountType === 'admin' ? '👑 <b>Yangi ADMIN qo‘shildi!</b>' : '👤 <b>Yangi Foydalanuvchi qo‘shildi!</b>'}\n🆔 ID: <code>${newId}</code>${
           safeFullName ? `\n👤 Ism: <b>${safeFullName}</b>` : ''
-        }`
+        }\n${canViewChannels ? '👁 Kanallar: ruxsat berilgan' : '🔒 Kanallar: yashirilgan (Alohida)'}`
       );
     }
 
@@ -5679,7 +5818,20 @@ async function startServer() {
       allowedChannelIds: canViewChannels ? uniqueChannelIds : [],
     };
     ownerPermissions.set(targetId, updatedPerms);
+    const sessionsRevoked = revokeAllSessionsForUser(targetId);
     saveRuntimeChannels();
+
+    const token = getBotToken();
+    if (token) {
+      void syncSingleOwnerBotUi(token, targetId, botLanguage);
+      if (existingPerms.accountType !== 'admin' && accountType === 'admin') {
+        void notifyOwners(
+          token,
+          [targetId],
+          `👑 <b>Sizga ADMIN huquqi berildi!</b>\nEndi tasdiqlash kodlari to‘g‘ridan-to‘g‘ri sizga keladi.\n🆔 ID: <code>${targetId}</code>`
+        );
+      }
+    }
 
     const visibleIds = getVisibleOwnerIdsForViewer(actorId);
     const profiles = await Promise.all(visibleIds.map((id) => resolveTelegramOwnerProfile(id)));
@@ -5693,6 +5845,7 @@ async function startServer() {
     res.json({
       ok: true,
       permissions: updatedPerms,
+      sessionsRevoked,
       owners,
       adminOwnersCount: addedAdminCount,
       userOwnersCount: addedUserCount,
@@ -5730,12 +5883,7 @@ async function startServer() {
 
     addedOwnerIds.delete(targetId);
     ownerPermissions.delete(targetId);
-    for (const [tok, sess] of ownerSessions.entries()) {
-      if (sess.telegramId === targetId) {
-        if (sess.sessionId) revokedSessionIds.add(sess.sessionId);
-        ownerSessions.delete(tok);
-      }
-    }
+    revokeAllSessionsForUser(targetId);
     saveRuntimeChannels();
 
     const token = getBotToken();

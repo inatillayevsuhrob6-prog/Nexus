@@ -419,16 +419,20 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
         onAuthExpired();
         return;
       }
-      const data = (await res.json()) as { owners?: OwnerEntry[]; error?: string };
+      const data = (await res.json()) as { owners?: OwnerEntry[]; sessionsRevoked?: number; error?: string };
       if (!res.ok) throw new Error(data.error || 'Ruxsatlarni saqlab bo‘lmadi.');
       const nextList = data.owners ?? [];
       setOwners(nextList);
       hydratePermDrafts(nextList);
+      const sessionNote =
+        typeof data.sessionsRevoked === 'number' && data.sessionsRevoked > 0
+          ? ' Eski ochiq sessiyasi yopildi.'
+          : '';
       setOwnerMsg({
         type: 'ok',
-        text: perm.canViewChannels
+        text: (perm.canViewChannels
           ? `ID ${targetId} uchun kanal ko‘rish ruxsati saqlandi.`
-          : `ID ${targetId} dan barcha kanallar yashirildi.`,
+          : `ID ${targetId} dan barcha kanallar yashirildi.`) + sessionNote,
       });
     } catch (err) {
       setOwnerMsg({

@@ -108,6 +108,7 @@ export default function App() {
     setShowLoginGate(false);
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem('nexus_saved_channels_v1');
     } catch {
       // Ignore storage errors
     }
@@ -128,6 +129,7 @@ export default function App() {
     setAuthUser(null);
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem('nexus_saved_channels_v1');
     } catch {
       // Ignore storage errors
     }
@@ -272,6 +274,7 @@ export default function App() {
             ok?: boolean;
             token?: string;
             currentUser?: AuthOwnerProfile;
+            requiresOwnerCode?: boolean;
             error?: string;
           };
           if (!active) return;
@@ -284,6 +287,10 @@ export default function App() {
             setAuthToken(waData.token);
             setAuthUser(waData.currentUser);
             setTelegramDeniedError(null);
+          } else if (waRes.status === 403 && waData.requiresOwnerCode) {
+            // Regular user needs owner-approved OTP instead of automatic Mini App sign-in
+            setTelegramDeniedError(null);
+            setShowLoginGate(true);
           } else if (waRes.status === 403 || waRes.status === 401) {
             setTelegramDeniedError(waData.error || 'Kirish taqiqlangan.');
           }

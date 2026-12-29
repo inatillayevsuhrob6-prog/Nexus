@@ -42,14 +42,23 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
   const lineIdxRef = useRef(0);
   const pointerClientRef = useRef({ x: 0, y: 0, seen: false });
 
+  const getSafeHomePosition = () => {
+    if (typeof window === 'undefined') return { x: 240, y: 240 };
+    const isMobile = window.innerWidth < 640;
+    return {
+      x: Math.max(12, window.innerWidth - (isMobile ? 76 : 118)),
+      y: Math.max(88, window.innerHeight - (isMobile ? 176 : 150)),
+    };
+  };
+
   // Smooth spring physics state stored in ref (zero React re-renders per frame!)
   const physicsRef = useRef({
-    x: typeof window !== 'undefined' ? Math.max(16, window.innerWidth - (window.innerWidth < 640 ? 78 : 118)) : 240,
-    y: typeof window !== 'undefined' ? Math.max(88, window.innerHeight - (window.innerWidth < 640 ? 178 : 150)) : 240,
+    x: getSafeHomePosition().x,
+    y: getSafeHomePosition().y,
     vx: 0,
     vy: 0,
-    targetX: typeof window !== 'undefined' ? Math.max(16, window.innerWidth - (window.innerWidth < 640 ? 78 : 118)) : 240,
-    targetY: typeof window !== 'undefined' ? Math.max(88, window.innerHeight - (window.innerWidth < 640 ? 178 : 150)) : 240,
+    targetX: getSafeHomePosition().x,
+    targetY: getSafeHomePosition().y,
     tilt: 0,
     dragging: false,
     dragOffsetX: 0,
@@ -112,10 +121,15 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
         return;
       }
 
-      // Playful mouse chasing offset when cursorEffectEnabled & not manually parked far away
-      if (cursorEffectEnabled && !ph.userMoved) {
+      // Playful mouse chasing ONLY on non-touch desktop screens so mobile headers/cards stay unobstructed
+      const isCompactTouch = window.innerWidth < 640 || e.pointerType === 'touch';
+      if (cursorEffectEnabled && !ph.userMoved && !isCompactTouch) {
         ph.targetX = Math.max(16, Math.min(window.innerWidth - 96, e.clientX + 42));
         ph.targetY = Math.max(66, Math.min(window.innerHeight - 104, e.clientY - 26));
+      } else if (isCompactTouch && !ph.userMoved) {
+        const home = getSafeHomePosition();
+        ph.targetX = home.x;
+        ph.targetY = home.y;
       }
     };
 
@@ -124,9 +138,12 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
       if (!ph.dragging) return;
       ph.dragging = false;
       setIsDragging(false);
-      // Toss momentum stays within screen bounds
-      ph.targetX = Math.max(14, Math.min(window.innerWidth - 92, ph.x + ph.vx * 6));
-      ph.targetY = Math.max(64, Math.min(window.innerHeight - 100, ph.y + ph.vy * 6));
+      // Toss momentum stays within screen bounds (keeping clear of mobile top bar & bottom Glass Lens dock)
+      const isMobile = window.innerWidth < 640;
+      const minY = isMobile ? Math.max(140, window.innerHeight * 0.25) : 64;
+      const maxY = isMobile ? window.innerHeight - 166 : window.innerHeight - 100;
+      ph.targetX = Math.max(12, Math.min(window.innerWidth - 82, ph.x + ph.vx * 6));
+      ph.targetY = Math.max(minY, Math.min(maxY, ph.y + ph.vy * 6));
       ph.userMoved = true;
       triggerSparkles();
       showBubble(copy.dropLines, 2600);
@@ -134,8 +151,15 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
 
     const handleResize = () => {
       const ph = physicsRef.current;
-      ph.targetX = Math.max(14, Math.min(window.innerWidth - 92, ph.targetX));
-      ph.targetY = Math.max(64, Math.min(window.innerHeight - 100, ph.targetY));
+      const isMobile = window.innerWidth < 640;
+      if (isMobile && !ph.userMoved) {
+        const home = getSafeHomePosition();
+        ph.targetX = home.x;
+        ph.targetY = home.y;
+        return;
+      }
+      ph.targetX = Math.max(12, Math.min(window.innerWidth - (isMobile ? 82 : 92), ph.targetX));
+      ph.targetY = Math.max(isMobile ? 140 : 64, Math.min(window.innerHeight - (isMobile ? 166 : 100), ph.targetY));
     };
 
     window.addEventListener('pointermove', handleGlobalMove, { passive: true });
@@ -148,9 +172,14 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
       bobTick += 0.055;
       const ph = physicsRef.current;
 
-      // After 7 seconds of idle, gently let robot return to playful floating orbit
+      // After 7 seconds of idle, gently return to safe corner (mobile) or orbit (desktop)
       if (!ph.dragging && ph.userMoved && performance.now() - ph.lastPointerMove > 7000) {
         ph.userMoved = false;
+        if (window.innerWidth < 640) {
+          const home = getSafeHomePosition();
+          ph.targetX = home.x;
+          ph.targetY = home.y;
+        }
       }
 
       if (!ph.dragging) {
