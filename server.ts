@@ -1118,6 +1118,13 @@ const avatarBinaryCache = new Map<number, { data: Buffer; contentType: string; e
 const addedOwnerIds = new Set<number>();
 const ownerPermissions = new Map<number, OwnerPermissions>();
 
+function parseEnvOwnerId(raw: string | undefined): number {
+  if (!raw) return 0;
+  const cleaned = raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+  const num = Number(cleaned);
+  return Number.isInteger(num) && num > 0 ? num : 0;
+}
+
 function getConfiguredOwners(): {
   owner1: number;
   owner2: number;
@@ -1126,9 +1133,9 @@ function getConfiguredOwners(): {
   allIds: number[];
   allowed: Set<number>;
 } {
-  const owner1 = Number(process.env.OWNER_ID_1 || 0);
-  const owner2 = Number(process.env.OWNER_ID_2 || 0);
-  const envIds = [owner1, owner2].filter((id) => Number.isInteger(id) && id > 0);
+  const owner1 = parseEnvOwnerId(process.env.OWNER_ID_1);
+  const owner2 = parseEnvOwnerId(process.env.OWNER_ID_2);
+  const envIds = Array.from(new Set([owner1, owner2].filter((id) => Number.isInteger(id) && id > 0)));
   const envSet = new Set<number>(envIds);
   const addedIds = Array.from(addedOwnerIds).filter(
     (id) => Number.isInteger(id) && id > 0 && !envSet.has(id)

@@ -810,8 +810,8 @@ export default function App() {
                       aria-current={isActive ? 'page' : undefined}
                       className={`relative z-10 flex items-center justify-center h-[52px] min-w-[44px] rounded-full transition-all duration-200 active:scale-90 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70 ${
                         isActive
-                          ? 'text-sky-600 dark:text-sky-300'
-                          : 'text-slate-600 dark:text-slate-200/80 hover:text-slate-900 dark:hover:text-white'
+                          ? 'text-sky-300'
+                          : 'text-slate-200/80 hover:text-white'
                       }`}
                     >
                       <span

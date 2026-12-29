@@ -395,86 +395,67 @@
   transform: translateY(0) scale(1);
 }
 
-/* Mobile Floating Glass Lens Navigation Dock */
+/* Mobile Floating Glass Lens Navigation Dock (matches 01 Glass Lens reference) */
 .nexus-glass-dock {
   background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.78) 0%,
-    rgba(239, 245, 252, 0.86) 100%
+    145deg,
+    rgba(28, 45, 68, 0.78) 0%,
+    rgba(12, 22, 38, 0.86) 55%,
+    rgba(22, 41, 66, 0.82) 100%
   );
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(241, 245, 249, 0.36);
   box-shadow:
-    0 18px 40px -14px rgba(15, 23, 42, 0.24),
-    0 0 0 1px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    inset 0 -1px 0 rgba(148, 163, 184, 0.22);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  backdrop-filter: blur(22px) saturate(180%);
+    0 20px 44px -12px rgba(2, 6, 23, 0.52),
+    0 0 0 0.5px rgba(255, 255, 255, 0.16),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.48),
+    inset 0 -1px 1px rgba(125, 211, 252, 0.22),
+    inset 0 18px 32px -18px rgba(186, 230, 253, 0.18);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  backdrop-filter: blur(24px) saturate(170%);
 }
 
 .dark .nexus-glass-dock {
   background: linear-gradient(
     145deg,
-    rgba(30, 48, 72, 0.72) 0%,
-    rgba(11, 20, 34, 0.82) 55%,
-    rgba(19, 36, 58, 0.76) 100%
+    rgba(30, 48, 72, 0.74) 0%,
+    rgba(11, 20, 34, 0.84) 55%,
+    rgba(19, 36, 58, 0.78) 100%
   );
-  border: 1px solid rgba(226, 232, 240, 0.28);
+  border: 1px solid rgba(226, 232, 240, 0.32);
   box-shadow:
     0 20px 44px -12px rgba(0, 0, 0, 0.78),
     0 0 0 0.5px rgba(255, 255, 255, 0.14),
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.42),
-    inset 0 -1px 1px rgba(125, 211, 252, 0.18),
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.46),
+    inset 0 -1px 1px rgba(125, 211, 252, 0.2),
     inset 0 18px 32px -18px rgba(186, 230, 253, 0.16);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
-  backdrop-filter: blur(24px) saturate(165%);
 }
 
 .nexus-glass-lens {
-  background: linear-gradient(
-    160deg,
-    rgba(255, 255, 255, 0.94) 0%,
-    rgba(224, 242, 254, 0.72) 55%,
-    rgba(255, 255, 255, 0.88) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.95);
+  background: radial-gradient(
+      120% 90% at 30% 10%,
+      rgba(255, 255, 255, 0.28) 0%,
+      rgba(125, 211, 252, 0.1) 45%,
+      rgba(15, 23, 42, 0.36) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(148, 163, 184, 0.06) 50%,
+      rgba(56, 189, 248, 0.14) 100%
+    );
+  border: 1px solid rgba(241, 245, 249, 0.52);
   box-shadow:
-    0 8px 20px -8px rgba(2, 132, 199, 0.34),
-    0 0 0 0.5px rgba(14, 165, 233, 0.18),
-    inset 0 1.5px 1px rgba(255, 255, 255, 1),
-    inset 0 -6px 14px -4px rgba(56, 189, 248, 0.22);
+    0 8px 22px -6px rgba(0, 0, 0, 0.52),
+    0 0 16px -6px rgba(125, 211, 252, 0.45),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.62),
+    inset 0 -2px 6px rgba(125, 211, 252, 0.25),
+    inset 0 0 14px rgba(255, 255, 255, 0.1);
   transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
   will-change: transform;
 }
 
-.dark .nexus-glass-lens {
-  background: radial-gradient(
-      120% 90% at 30% 10%,
-      rgba(255, 255, 255, 0.22) 0%,
-      rgba(125, 211, 252, 0.08) 45%,
-      rgba(15, 23, 42, 0.38) 100%
-    ),
-    linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.12) 0%,
-      rgba(148, 163, 184, 0.05) 50%,
-      rgba(56, 189, 248, 0.12) 100%
-    );
-  border: 1px solid rgba(241, 245, 249, 0.44);
-  box-shadow:
-    0 8px 22px -6px rgba(0, 0, 0, 0.55),
-    0 0 16px -6px rgba(125, 211, 252, 0.4),
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.55),
-    inset 0 -2px 6px rgba(125, 211, 252, 0.22),
-    inset 0 0 14px rgba(255, 255, 255, 0.08);
-}
-
 .nexus-glass-icon-active {
-  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.45));
-}
-
-.dark .nexus-glass-icon-active {
-  filter: drop-shadow(0 0 10px rgba(125, 211, 252, 0.72));
+  filter: drop-shadow(0 0 10px rgba(125, 211, 252, 0.8));
 }
 
 @media (prefers-reduced-motion: reduce) {
