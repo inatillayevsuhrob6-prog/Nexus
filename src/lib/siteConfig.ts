@@ -1,6 +1,68 @@
 export type SiteAccent = 'blue' | 'indigo' | 'emerald' | 'rose' | 'amber';
 export type SiteGlassColor = 'ocean' | 'emerald' | 'violet' | 'amber' | 'rose' | 'slate';
+export type BackdropStyle = 'aurora' | 'cosmic' | 'cyber' | 'prism' | 'matrix' | 'neural' | 'minimal';
 export type AccountType = 'admin' | 'user';
+
+export interface UserDesignPrefs {
+  accent: SiteAccent;
+  glassColor: SiteGlassColor;
+  backdropStyle: BackdropStyle;
+  defaultTheme: 'light' | 'dark';
+  animationsEnabled: boolean;
+  cursorEffectEnabled: boolean;
+}
+
+export interface BackdropOption {
+  id: BackdropStyle;
+  label: string;
+  description: string;
+  previewCss: string;
+}
+
+export const BACKDROP_OPTIONS: BackdropOption[] = [
+  {
+    id: 'aurora',
+    label: 'Shimol yog‘dusi',
+    description: 'Jonli zumrad, moviy va binafsha to‘lqinlar',
+    previewCss: 'linear-gradient(135deg, #042f2e 0%, #0f172a 42%, #312e81 74%, #0d9488 100%)',
+  },
+  {
+    id: 'cosmic',
+    label: 'Kosmik tumanlik',
+    description: 'Yulduzli koinot va chuqur nebula nurlari',
+    previewCss: 'radial-gradient(circle at 25% 30%, #7c3aed 0%, #1e1b4b 45%, #020617 100%)',
+  },
+  {
+    id: 'cyber',
+    label: 'Kiber-to‘r',
+    description: 'Futuristik ufq to‘ri va neon pulsatsiya',
+    previewCss: 'linear-gradient(180deg, #09090b 0%, #172554 58%, #0284c7 100%)',
+  },
+  {
+    id: 'prism',
+    label: 'Suyuq prizma',
+    description: 'Nur taratuvchi rangdor shisha sharlar',
+    previewCss: 'linear-gradient(135deg, #ec4899 0%, #6366f1 50%, #06b6d4 100%)',
+  },
+  {
+    id: 'matrix',
+    label: 'Raqamli oqim',
+    description: 'Sokinvor harakatlanuvchi neon zarrachalar',
+    previewCss: 'linear-gradient(180deg, #022c22 0%, #064e3b 50%, #020617 100%)',
+  },
+  {
+    id: 'neural',
+    label: 'Neyron tarmoq',
+    description: 'Kursorga ulanuvchi AI tugunlar',
+    previewCss: 'radial-gradient(circle at 70% 35%, #2563eb 0%, #0f172a 60%, #020617 100%)',
+  },
+  {
+    id: 'minimal',
+    label: 'Toza minimal',
+    description: 'Sokin va yengil klassik fon',
+    previewCss: 'linear-gradient(135deg, #e2e8f0 0%, #cbd5e1 50%, #94a3b8 100%)',
+  },
+];
 
 export interface AiTopicItem {
   id: string;
@@ -43,6 +105,7 @@ export interface SiteConfig {
   design: {
     accent: SiteAccent;
     glassColor?: SiteGlassColor;
+    backdropStyle?: BackdropStyle;
     animationsEnabled: boolean;
     cursorEffectEnabled: boolean;
     defaultTheme: 'light' | 'dark';

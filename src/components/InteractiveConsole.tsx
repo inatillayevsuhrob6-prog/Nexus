@@ -1505,15 +1505,6 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Admin qo‘shish</span>
               </button>
-              <button
-                type="button"
-                disabled={addingOwner}
-                onClick={() => openAddOwnerWithType('user')}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>Foydalanuvchi qo‘shish</span>
-              </button>
             </form>
 
             <AddOwnerPermissionModal

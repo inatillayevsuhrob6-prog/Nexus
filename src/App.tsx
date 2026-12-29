@@ -33,6 +33,7 @@ import {
   GLASS_THEME_MAP,
   type SiteConfig,
   type SiteStats,
+  type UserDesignPrefs,
 } from './lib/siteConfig';
 
 type ActiveTab = 'home' | 'chat' | 'console' | 'db' | 'admin' | 'codebase' | 'architecture';
@@ -89,6 +90,7 @@ export default function App() {
   const [ownerModalOpen, setOwnerModalOpen] = useState<boolean>(false);
   const [ownersVersion, setOwnersVersion] = useState<number>(0);
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
+  const [userDesign, setUserDesign] = useState<UserDesignPrefs | null>(null);
   const [siteStats, setSiteStats] = useState<SiteStats | null>(null);
   const [siteStatsLoading, setSiteStatsLoading] = useState<boolean>(false);
   const [lang, setLang] = useState<AppLang>(() => {
@@ -114,6 +116,7 @@ export default function App() {
     const tokenToRevoke = authToken;
     setAuthToken(null);
     setAuthUser(null);
+    setUserDesign(null);
     setDbSetupState(null);
     setShowLoginGate(false);
     try {
@@ -137,6 +140,7 @@ export default function App() {
   const handleAuthExpired = useCallback(() => {
     setAuthToken(null);
     setAuthUser(null);
+    setUserDesign(null);
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
       localStorage.removeItem('nexus_saved_channels_v1');
@@ -167,6 +171,24 @@ export default function App() {
         // Non-fatal
       } finally {
         setSiteStatsLoading(false);
+      }
+      try {
+        const dRes = await fetch('/api/studio/design/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (dRes.ok) {
+          const dData = (await dRes.json()) as { designPrefs?: UserDesignPrefs | null };
+          if (dData.designPrefs) {
+            setUserDesign(dData.designPrefs);
+            const preferDark = dData.designPrefs.defaultTheme === 'dark';
+            setDarkMode(preferDark);
+            document.documentElement.classList.toggle('dark', preferDark);
+          } else {
+            setUserDesign(null);
+          }
+        }
+      } catch {
+        // Keep current design on transient network failure
       }
     },
     [handleAuthExpired]
@@ -512,8 +534,17 @@ export default function App() {
       authUser.isPanelAdmin ??
       viewerIsSuperAdmin
   );
+  const effectiveDesign: UserDesignPrefs = userDesign ?? {
+    accent: siteConfig.design.accent,
+    glassColor: siteConfig.design.glassColor ?? 'ocean',
+    backdropStyle: siteConfig.design.backdropStyle ?? 'aurora',
+    defaultTheme: darkMode ? 'dark' : 'light',
+    animationsEnabled: siteConfig.design.animationsEnabled,
+    cursorEffectEnabled: siteConfig.design.cursorEffectEnabled,
+  };
+  const userAccent = ACCENT_THEME_MAP[effectiveDesign.accent] ?? ACCENT_THEME_MAP.blue;
   const glassTheme =
-    GLASS_THEME_MAP[siteConfig.design.glassColor ?? 'ocean'] ?? GLASS_THEME_MAP.ocean;
+    GLASS_THEME_MAP[effectiveDesign.glassColor ?? 'ocean'] ?? GLASS_THEME_MAP.ocean;
 
   const tabMeta: Record<ActiveTab, { label: string; shortLabel: string; title: string; subtitle: string }> = {
     home: {
@@ -601,19 +632,20 @@ export default function App() {
   return (
     <div
       className={`relative min-h-screen overflow-x-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row ${
-        siteConfig.design.animationsEnabled ? 'nexus-anim-enabled' : ''
+        effectiveDesign.animationsEnabled ? 'nexus-anim-enabled' : ''
       }`}
     >
       <LiveNeuralBackdrop
-        accent={siteConfig.design.accent}
+        accent={effectiveDesign.accent}
         darkMode={darkMode}
-        enabled={siteConfig.design.animationsEnabled && siteConfig.design.cursorEffectEnabled}
+        enabled={effectiveDesign.animationsEnabled}
+        backdropStyle={effectiveDesign.backdropStyle}
       />
       <InteractiveRobotCompanion
         lang={lang}
-        accent={siteConfig.design.accent}
-        enabled={siteConfig.design.animationsEnabled}
-        cursorEffectEnabled={siteConfig.design.cursorEffectEnabled}
+        accent={effectiveDesign.accent}
+        enabled={effectiveDesign.animationsEnabled}
+        cursorEffectEnabled={effectiveDesign.cursorEffectEnabled}
       />
       {/* Desktop Sidebar Navigation */}
       <aside className="relative z-10 hidden lg:flex w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md flex-col justify-between">
@@ -636,7 +668,7 @@ export default function App() {
                 onClick={() => setActiveTab(item.id)}
                 className={`nexus-btn-press w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
                   activeTab === item.id
-                    ? `${accent.softBg} ${accent.primaryText}`
+                    ? `${userAccent.softBg} ${userAccent.primaryText}`
                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -684,9 +716,9 @@ export default function App() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
         {/* Compact Mobile / Telegram Mini App Header */}
-        <header className="h-14 lg:h-16 px-3.5 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 sticky top-0 z-30">
+        <header className="h-14 lg:h-16 px-3.5 sm:px-6 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-900/80 backdrop-blur-md flex items-center justify-between gap-2 sticky top-0 z-30">
           <div className="min-w-0 flex items-center gap-2 text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate">
             <span className="font-bold text-slate-900 dark:text-white truncate">NEXUS AI MANAGER</span>
             <span className="hidden sm:inline">/</span>
@@ -762,7 +794,7 @@ export default function App() {
             <ChannelsHomeView
               lang={lang}
               authToken={authToken}
-              accent={siteConfig.design.accent}
+              accent={effectiveDesign.accent}
               onAuthExpired={handleAuthExpired}
               onOpenStudio={() => setActiveTab('console')}
               onOpenChat={() => setActiveTab('chat')}
@@ -793,7 +825,14 @@ export default function App() {
           {activeTab === 'db' && (
             <DatabaseVaultView
               authToken={authToken}
-              accent={siteConfig.design.accent}
+              accent={effectiveDesign.accent}
+              currentDesign={effectiveDesign}
+              onDesignChange={(next) => {
+                setUserDesign(next);
+                const preferDark = next.defaultTheme === 'dark';
+                setDarkMode(preferDark);
+                document.documentElement.classList.toggle('dark', preferDark);
+              }}
               onAuthExpired={handleAuthExpired}
             />
           )}

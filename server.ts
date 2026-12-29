@@ -1432,12 +1432,53 @@ const RUNTIME_STATE_FILE = path.join(RUNTIME_DATA_DIR, '.nexus_runtime_state.jso
 const RUNTIME_STATE_BACKUP_FILE = path.join(RUNTIME_DATA_DIR, '.nexus_runtime_state.bak.json');
 const TENANTS_DATA_DIR = path.join(RUNTIME_DATA_DIR, 'tenants');
 
+type TenantBackdropStyle = 'aurora' | 'cosmic' | 'cyber' | 'prism' | 'matrix' | 'neural' | 'minimal';
+
+interface TenantDesignPrefs {
+  accent: 'blue' | 'indigo' | 'emerald' | 'rose' | 'amber';
+  glassColor: 'ocean' | 'emerald' | 'violet' | 'amber' | 'rose' | 'slate';
+  backdropStyle: TenantBackdropStyle;
+  defaultTheme: 'light' | 'dark';
+  animationsEnabled: boolean;
+  cursorEffectEnabled: boolean;
+}
+
+const VALID_ACCENTS = new Set(['blue', 'indigo', 'emerald', 'rose', 'amber']);
+const VALID_GLASS_COLORS = new Set(['ocean', 'emerald', 'violet', 'amber', 'rose', 'slate']);
+const VALID_BACKDROPS = new Set(['aurora', 'cosmic', 'cyber', 'prism', 'matrix', 'neural', 'minimal']);
+
+function sanitizeTenantDesignPrefs(raw: unknown): TenantDesignPrefs | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const accent = typeof obj.accent === 'string' && VALID_ACCENTS.has(obj.accent)
+    ? (obj.accent as TenantDesignPrefs['accent'])
+    : 'blue';
+  const glassColor = typeof obj.glassColor === 'string' && VALID_GLASS_COLORS.has(obj.glassColor)
+    ? (obj.glassColor as TenantDesignPrefs['glassColor'])
+    : 'ocean';
+  const backdropStyle = typeof obj.backdropStyle === 'string' && VALID_BACKDROPS.has(obj.backdropStyle)
+    ? (obj.backdropStyle as TenantBackdropStyle)
+    : 'aurora';
+  const defaultTheme: 'light' | 'dark' = obj.defaultTheme === 'dark' ? 'dark' : 'light';
+  const animationsEnabled = obj.animationsEnabled !== false;
+  const cursorEffectEnabled = obj.cursorEffectEnabled !== false;
+  return {
+    accent,
+    glassColor,
+    backdropStyle,
+    defaultTheme,
+    animationsEnabled,
+    cursorEffectEnabled,
+  };
+}
+
 interface TenantDatabaseRecord {
   ownerId: number;
   dbLogin: string | null;
   dbPasswordHash: string | null;
   ownChannels: ConnectedChannel[];
   notes: string;
+  designPrefs: TenantDesignPrefs | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1484,6 +1525,7 @@ function loadTenantDatabase(ownerId: number): TenantDatabaseRecord {
     dbPasswordHash: null,
     ownChannels: [],
     notes: '',
+    designPrefs: null,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
@@ -1499,6 +1541,7 @@ function loadTenantDatabase(ownerId: number): TenantDatabaseRecord {
         ? raw.ownChannels.filter((c) => c && Number.isInteger(c.chatId) && c.chatId !== 0)
         : [],
       notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 4000) : '',
+      designPrefs: sanitizeTenantDesignPrefs(raw.designPrefs),
       createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : fallback.createdAt,
       updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
     };
@@ -1677,9 +1720,10 @@ function verifySignedSessionToken(token: string): OwnerSession | null {
   return { token, sessionId, telegramId, expiresAt };
 }
 
-function issueOwnerSession(telegramId: number): OwnerSession {
+function issueOwnerSession(telegramId: number, rememberMe = true): OwnerSession {
   const sessionId = crypto.randomBytes(16).toString('hex');
-  const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const ttlMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+  const expiresAt = Date.now() + ttlMs;
   const token = signSessionPayload(sessionId, telegramId, expiresAt);
   const session: OwnerSession = {
     token,
@@ -5876,7 +5920,8 @@ async function startServer() {
       );
     }
 
-    const session = issueOwnerSession(targetId);
+    const rememberMe = req.body?.rememberMe !== false;
+    const session = issueOwnerSession(targetId, rememberMe);
     const resolved = await resolveTelegramOwnerProfile(targetId);
     const currentUser = sanitizeOwnerProfileForViewer(resolved, targetId);
     res.json({ ok: true, token: session.token, currentUser, savedLogin: login });
@@ -5885,6 +5930,7 @@ async function startServer() {
   app.post('/api/auth/db-login', async (req: Request, res: Response) => {
     const login = String(req.body?.login ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
+    const rememberMe = req.body?.rememberMe !== false;
     if (!login || !password) {
       res.status(400).json({ error: 'Login va parolni kiriting.' });
       return;
@@ -5903,7 +5949,7 @@ async function startServer() {
       res.status(403).json({ error: 'Bu hisobga kirish ruxsati berilmagan.' });
       return;
     }
-    const session = issueOwnerSession(record.ownerId);
+    const session = issueOwnerSession(record.ownerId, rememberMe);
     const resolved = await resolveTelegramOwnerProfile(record.ownerId);
     const currentUser = sanitizeOwnerProfileForViewer(resolved, record.ownerId);
     res.json({ ok: true, token: session.token, currentUser, savedLogin: record.dbLogin });
@@ -6399,8 +6445,45 @@ async function startServer() {
       grantedChannelsCount: visibleChannels.length,
       chatMessagesCount,
       notes: updated.notes,
+      designPrefs: updated.designPrefs,
       createdAt: updated.createdAt,
       updatedAt: updated.updatedAt,
+    });
+  });
+
+  app.get('/api/studio/design/me', (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
+    if (!Number.isInteger(viewerId) || viewerId <= 0) {
+      res.status(401).json({ error: 'Avtorizatsiya talab qilinadi.' });
+      return;
+    }
+    const rec = ensureTenantDatabaseExists(viewerId);
+    res.json({
+      ok: true,
+      designPrefs: rec.designPrefs,
+    });
+  });
+
+  app.post('/api/studio/design/me', (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
+    if (!Number.isInteger(viewerId) || viewerId <= 0) {
+      res.status(401).json({ error: 'Avtorizatsiya talab qilinadi.' });
+      return;
+    }
+    const sanitized = sanitizeTenantDesignPrefs(req.body?.designPrefs ?? req.body);
+    if (!sanitized) {
+      res.status(400).json({ error: 'Dizayn ma’lumotlari noto‘g‘ri.' });
+      return;
+    }
+    const existing = ensureTenantDatabaseExists(viewerId);
+    const updated: TenantDatabaseRecord = {
+      ...existing,
+      designPrefs: sanitized,
+    };
+    saveTenantDatabase(updated);
+    res.json({
+      ok: true,
+      designPrefs: sanitized,
     });
   });
 

@@ -17,6 +17,7 @@ import {
 import type { AppLang, Translations } from '../i18n';
 import { SHOWCASE_I18N } from '../lib/showcaseI18n';
 import { DEFAULT_SITE_CONFIG, formatPhoneHref, type SiteConfig } from '../lib/siteConfig';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 
 export interface AuthOwnerProfile {
   id: number;
@@ -307,7 +308,11 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       const res = await fetch('/api/auth/db-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ login, password: dbPasswordInput }),
+        body: JSON.stringify({
+          login,
+          password: dbPasswordInput,
+          rememberMe: rememberLogin,
+        }),
       });
       const data = await parseJsonSafe<{
         ok?: boolean;
@@ -369,6 +374,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           setupToken: dbSetupState.setupToken,
           login,
           password: setupPasswordInput,
+          rememberMe: rememberLogin,
         }),
       });
       const data = await parseJsonSafe<{
@@ -809,6 +815,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       {showSetupPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  <PasswordStrengthMeter password={setupPasswordInput} />
                 </div>
                 <div>
                   <label
@@ -827,6 +834,15 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     className="w-full px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                   />
                 </div>
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberLogin}
+                    onChange={(e) => setRememberLogin(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-emerald-600 focus:ring-emerald-500/40"
+                  />
+                  <span>Meni eslab qolish (30 kun tizimda qolish)</span>
+                </label>
                 {error && (
                   <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
                     <ShieldAlert className="w-4 h-4 shrink-0" />
