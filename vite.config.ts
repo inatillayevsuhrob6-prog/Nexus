@@ -28,21 +28,6 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
-          // Mirror production build into web_dist/ (excluding chat screenshots) so
-          // low-RAM hosts like Alwaysdata can serve prebuilt assets without running vite build.
-          if (fs.existsSync(path.join(distDir, 'index.html'))) {
-            try {
-              const webDistDir = path.resolve(configDir, 'web_dist');
-              fs.rmSync(webDistDir, {recursive: true, force: true});
-              fs.cpSync(distDir, webDistDir, {
-                recursive: true,
-                force: true,
-                filter: (src) => !src.split(path.sep).includes('aistudio'),
-              });
-            } catch (copyErr) {
-              console.warn('[NEXUS] web_dist copy warning:', copyErr);
-            }
-          }
         },
       },
     ],
