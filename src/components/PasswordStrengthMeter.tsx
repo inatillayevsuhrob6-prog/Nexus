@@ -17,7 +17,7 @@ export function evaluatePasswordStrength(password: string): PasswordStrengthInfo
     return {
       level: 'empty',
       label: '',
-      tip: 'Kamida 6 ta belgi. Katta harf, raqam va belgi qo‘shsangiz yanada kuchli bo‘ladi.',
+      tip: '6 xonali yoki qisqaroq kod ham bo‘ladi. Katta harf, raqam va belgi qo‘shsangiz yanada kuchli bo‘ladi.',
       score: 0,
     };
   }
@@ -32,7 +32,7 @@ export function evaluatePasswordStrength(password: string): PasswordStrengthInfo
     return {
       level: 'weak',
       label: 'Kuchsiz',
-      tip: 'Kamida 8–10 ta belgi, katta harf va raqam qo‘shish tavsiya etiladi.',
+      tip: 'Qisqa parol bilan ham saqlasa bo‘ladi, lekin 8+ belgi, katta harf va raqam qo‘shish xavfsizroq.',
       score: 1,
     };
   }

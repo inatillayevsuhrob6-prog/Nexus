@@ -547,13 +547,13 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       return;
     }
     const login = setupLoginInput.trim().toLowerCase();
-    if (!/^[a-z0-9._-]{3,32}$/.test(login)) {
-      setError('Login 3–32 ta belgi bo‘lsin (faqat lotin harflari, raqam, nuqta, _ yoki -).');
+    if (!/^[a-z0-9._@-]{1,32}$/.test(login)) {
+      setError('Login 1–32 ta belgi bo‘lsin (lotin harflari, raqam, @, nuqta, _ yoki -).');
       setDenyAnimKey((k) => k + 1);
       return;
     }
-    if (setupPasswordInput.length < 6) {
-      setError('Parol kamida 6 ta belgidan iborat bo‘lsin.');
+    if (setupPasswordInput.length < 1 || setupPasswordInput.length > 128) {
+      setError('Parolni kiriting (1–128 ta belgi).');
       setDenyAnimKey((k) => k + 1);
       return;
     }
@@ -1140,7 +1140,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     className="w-full px-3.5 py-2.5 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                   />
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    3–32 ta belgi: lotin harflari, raqam, nuqta, _ yoki -.
+                    1–32 ta belgi: lotin harflari, raqam, @, nuqta, _ yoki -.
                   </p>
                 </div>
                 <div>
@@ -1157,7 +1157,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                       autoComplete="new-password"
                       value={setupPasswordInput}
                       onChange={(e) => setSetupPasswordInput(e.target.value)}
-                      placeholder="Kamida 6 ta belgi"
+                      placeholder="1–128 ta belgi (6 xonali yoki qisqaroq ham bo‘ladi)"
                       className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                     />
                     <button

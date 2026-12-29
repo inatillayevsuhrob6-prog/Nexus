@@ -122,18 +122,18 @@ export const DatabaseVaultView: React.FC<DatabaseVaultViewProps> = ({
     setFeedback(null);
 
     const normalizedLogin = loginInput.trim().toLowerCase();
-    if (normalizedLogin && !/^[a-z0-9._-]{3,32}$/.test(normalizedLogin)) {
+    if (normalizedLogin && !/^[a-z0-9._@-]{1,32}$/.test(normalizedLogin)) {
       setFeedback({
         type: 'err',
-        text: 'Login 3–32 ta belgi bo‘lsin (faqat lotin harflari, raqam, nuqta, _ yoki -).',
+        text: 'Login 1–32 ta belgi bo‘lsin (lotin harflari, raqam, @, nuqta, _ yoki -).',
       });
       return;
     }
 
-    if (passwordInput.length > 0 && passwordInput.length < 6) {
+    if (passwordInput.length > 128) {
       setFeedback({
         type: 'err',
-        text: 'Parol kamida 6 ta belgidan iborat bo‘lsin.',
+        text: 'Parol 128 ta belgidan oshmasin.',
       });
       return;
     }
@@ -577,7 +577,7 @@ export const DatabaseVaultView: React.FC<DatabaseVaultViewProps> = ({
               className="w-full px-3.5 py-2.5 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/40"
             />
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              3–32 ta belgi: lotin harflari, raqam, nuqta, _ yoki -.
+              1–32 ta belgi: lotin harflari, raqam, @, nuqta, _ yoki -.
             </p>
           </div>
 
@@ -592,7 +592,7 @@ export const DatabaseVaultView: React.FC<DatabaseVaultViewProps> = ({
                 autoComplete="new-password"
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder={summary?.hasPassword ? 'O‘zgartirmaslik uchun bo‘sh qoldiring' : 'Kamida 6 ta belgi'}
+                placeholder={summary?.hasPassword ? 'O‘zgartirmaslik uchun bo‘sh qoldiring' : '1–128 ta belgi (qisqa kod ham bo‘ladi)'}
                 className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
               <button

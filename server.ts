@@ -6228,14 +6228,14 @@ async function startServer() {
       });
       return;
     }
-    if (!/^[a-z0-9._-]{3,32}$/.test(login)) {
+    if (!/^[a-z0-9._@-]{1,32}$/.test(login)) {
       res.status(400).json({
-        error: 'Login 3–32 ta belgi bo‘lsin (faqat lotin harflari, raqam, nuqta, _ yoki -).',
+        error: 'Login 1–32 ta belgi bo‘lsin (lotin harflari, raqam, @, nuqta, _ yoki -).',
       });
       return;
     }
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Parol kamida 6 ta belgidan iborat bo‘lsin.' });
+    if (password.length < 1 || password.length > 128) {
+      res.status(400).json({ error: 'Parolni kiriting (1–128 ta belgi).' });
       return;
     }
     const conflict = findTenantByDbLogin(login);
@@ -6744,9 +6744,9 @@ async function startServer() {
 
     let nextLogin = existing.dbLogin;
     if (rawLogin.length > 0) {
-      if (!/^[a-z0-9._-]{3,32}$/.test(rawLogin)) {
+      if (!/^[a-z0-9._@-]{1,32}$/.test(rawLogin)) {
         res.status(400).json({
-          error: 'Login 3–32 ta belgi bo‘lsin (faqat lotin harflari, raqam, nuqta, _ yoki -).',
+          error: 'Login 1–32 ta belgi bo‘lsin (lotin harflari, raqam, @, nuqta, _ yoki -).',
         });
         return;
       }
@@ -6760,8 +6760,8 @@ async function startServer() {
 
     let nextPasswordHash = existing.dbPasswordHash;
     if (rawPassword.length > 0) {
-      if (rawPassword.length < 6 || rawPassword.length > 128) {
-        res.status(400).json({ error: 'Parol kamida 6 ta belgidan iborat bo‘lsin.' });
+      if (rawPassword.length < 1 || rawPassword.length > 128) {
+        res.status(400).json({ error: 'Parol 1–128 ta belgi bo‘lsin.' });
         return;
       }
       if (!nextLogin) {
