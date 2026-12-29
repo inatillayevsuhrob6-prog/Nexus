@@ -28,6 +28,7 @@ import { SHOWCASE_I18N } from './lib/showcaseI18n';
 import {
   ACCENT_THEME_MAP,
   DEFAULT_SITE_CONFIG,
+  GLASS_THEME_MAP,
   type SiteConfig,
   type SiteStats,
 } from './lib/siteConfig';
@@ -445,6 +446,13 @@ export default function App() {
       authUser.isSuperAdmin ??
       authUser.source === 'env'
   );
+  const viewerIsPanelAdmin = Boolean(
+    siteStats?.currentUserIsPanelAdmin ??
+      authUser.isPanelAdmin ??
+      viewerIsSuperAdmin
+  );
+  const glassTheme =
+    GLASS_THEME_MAP[siteConfig.design.glassColor ?? 'ocean'] ?? GLASS_THEME_MAP.ocean;
 
   const tabMeta: Record<ActiveTab, { label: string; shortLabel: string; title: string; subtitle: string }> = {
     home: {
@@ -495,7 +503,17 @@ export default function App() {
     { id: 'home', label: sc.nav.home, shortLabel: sc.nav.homeShort, icon: <Home className="w-4 h-4 shrink-0" />, mobileIcon: <Home className="w-5 h-5 shrink-0" strokeWidth={2} /> },
     { id: 'chat', label: t.tabs.chat, shortLabel: t.tabs.chatShort, icon: <MessageSquare className="w-4 h-4 shrink-0" />, mobileIcon: <MessageSquare className="w-5 h-5 shrink-0" strokeWidth={2} /> },
     { id: 'console', label: t.tabs.console, shortLabel: t.tabs.consoleShort, icon: <TerminalSquare className="w-4 h-4 shrink-0" />, mobileIcon: <TerminalSquare className="w-5 h-5 shrink-0" strokeWidth={2} /> },
-    { id: 'admin', label: sc.nav.admin, shortLabel: sc.nav.adminShort, icon: <Settings2 className="w-4 h-4 shrink-0" />, mobileIcon: <Settings2 className="w-5 h-5 shrink-0" strokeWidth={2} /> },
+    ...(viewerIsPanelAdmin
+      ? [
+          {
+            id: 'admin' as ActiveTab,
+            label: sc.nav.admin,
+            shortLabel: sc.nav.adminShort,
+            icon: <Settings2 className="w-4 h-4 shrink-0" />,
+            mobileIcon: <Settings2 className="w-5 h-5 shrink-0" strokeWidth={2} />,
+          },
+        ]
+      : []),
     ...(viewerIsSuperAdmin
       ? [
           {
@@ -704,7 +722,7 @@ export default function App() {
               t={t.console}
             />
           )}
-          {activeTab === 'admin' && (
+          {activeTab === 'admin' && viewerIsPanelAdmin && (
             <AdminSitePanel
               authToken={authToken}
               siteConfig={siteConfig}
@@ -712,11 +730,7 @@ export default function App() {
               statsLoading={siteStatsLoading}
               ownersVersion={ownersVersion}
               darkMode={darkMode}
-              isSuperAdmin={Boolean(
-                siteStats?.currentUserIsSuperAdmin ??
-                  authUser.isSuperAdmin ??
-                  authUser.source === 'env'
-              )}
+              isSuperAdmin={viewerIsSuperAdmin}
               onThemeChange={handleThemeChange}
               onSiteConfigUpdated={(nextCfg, nextStats) => {
                 setSiteConfig(nextCfg);
@@ -726,6 +740,20 @@ export default function App() {
               onAuthExpired={handleAuthExpired}
               onRefreshStats={handleRefreshStats}
             />
+          )}
+          {activeTab === 'admin' && !viewerIsPanelAdmin && (
+            <div className="p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center space-y-2">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                Bu bo‘lim siz uchun mavjud emas
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('home')}
+                className="inline-flex items-center justify-center px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
+              >
+                {sc.nav.home}
+              </button>
+            </div>
           )}
           {activeTab === 'codebase' && viewerIsSuperAdmin && (
             <CodebaseExplorer
@@ -768,7 +796,19 @@ export default function App() {
       <nav
         aria-label={t.shell.mobileNavAria}
         className="lg:hidden fixed inset-x-0 bottom-0 z-40 px-4 sm:px-6 pointer-events-none"
-        style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 14px)' }}
+        style={
+          {
+            paddingBottom: 'max(env(safe-area-inset-bottom), 14px)',
+            '--nexus-glass-dock-bg': glassTheme.dockBg,
+            '--nexus-glass-dock-border': glassTheme.dockBorder,
+            '--nexus-glass-lens-bg': glassTheme.lensBg,
+            '--nexus-glass-lens-border': glassTheme.lensBorder,
+            '--nexus-glass-lens-glow': glassTheme.lensGlow,
+            '--nexus-glass-active-icon': glassTheme.activeIcon,
+            '--nexus-glass-active-shadow': glassTheme.activeDropShadow,
+            '--nexus-glass-inactive-icon': glassTheme.inactiveIcon,
+          } as React.CSSProperties
+        }
       >
         {(() => {
           const activeMobileIdx = mobileNavItems.findIndex((item) => item.id === activeTab);
@@ -808,11 +848,12 @@ export default function App() {
                       aria-label={item.label}
                       title={item.label}
                       aria-current={isActive ? 'page' : undefined}
-                      className={`relative z-10 flex items-center justify-center h-[52px] min-w-[44px] rounded-full transition-all duration-200 active:scale-90 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70 ${
-                        isActive
-                          ? 'text-sky-300'
-                          : 'text-slate-200/80 hover:text-white'
-                      }`}
+                      className="relative z-10 flex items-center justify-center h-[52px] min-w-[44px] rounded-full transition-all duration-200 active:scale-90 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                      style={{
+                        color: isActive
+                          ? 'var(--nexus-glass-active-icon)'
+                          : 'var(--nexus-glass-inactive-icon)',
+                      }}
                     >
                       <span
                         className={`flex items-center justify-center transition-transform duration-200 ${

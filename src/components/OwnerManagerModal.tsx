@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Pencil, RefreshCw, Trash2, UserPlus, Users, X } from 'lucide-react';
 import type { Translations } from '../i18n';
+import type { AccountType } from '../lib/siteConfig';
 import type { AuthOwnerProfile } from './LockScreen';
-import { AddOwnerPermissionModal, type SelectableChannel } from './AddOwnerPermissionModal';
+import {
+  AddOwnerPermissionModal,
+  type OwnerPermissionPayload,
+  type SelectableChannel,
+} from './AddOwnerPermissionModal';
 
 interface OwnerEntry extends AuthOwnerProfile {
   isSelf?: boolean;
@@ -87,6 +92,8 @@ export const OwnerManagerModal: React.FC<OwnerManagerModalProps> = ({
   const [loadingList, setLoadingList] = useState<boolean>(false);
   const [newOwnerId, setNewOwnerId] = useState<string>('');
   const [pendingOwnerId, setPendingOwnerId] = useState<number | null>(null);
+  const [pendingAccountType, setPendingAccountType] = useState<AccountType>('user');
+  const [editingOwner, setEditingOwner] = useState<OwnerEntry | null>(null);
   const [adding, setAdding] = useState<boolean>(false);
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -127,34 +134,52 @@ export const OwnerManagerModal: React.FC<OwnerManagerModalProps> = ({
 
   if (!open) return null;
 
-  const handleAdd = (e: React.FormEvent) => {
-    e.preventDefault();
+  const openAddWithType = (type: AccountType) => {
     const numericId = Number(newOwnerId.trim());
     if (!Number.isInteger(numericId) || numericId <= 0) {
       setFeedback({ type: 'err', text: t.telegramIdPlaceholder });
       return;
     }
     setFeedback(null);
+    setPendingAccountType(type);
+    setEditingOwner(null);
     setPendingOwnerId(numericId);
   };
 
-  const handleConfirmAdd = async (perms: { canViewChannels: boolean; allowedChannelIds: number[] }) => {
-    if (!pendingOwnerId) return;
-    const numericId = pendingOwnerId;
+  const handleAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    openAddWithType('admin');
+  };
+
+  const handleConfirmModal = async (perms: OwnerPermissionPayload) => {
+    const isEdit = Boolean(editingOwner);
+    const numericId = isEdit ? editingOwner!.id : pendingOwnerId;
+    if (!numericId) return;
     setAdding(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/studio/owners/add', {
+      const endpoint = isEdit
+        ? `/api/studio/owners/${numericId}/permissions`
+        : '/api/studio/owners/add';
+      const bodyPayload = isEdit
+        ? {
+            accountType: perms.accountType,
+            canViewChannels: perms.canViewChannels,
+            allowedChannelIds: perms.allowedChannelIds,
+          }
+        : {
+            telegramId: numericId,
+            accountType: perms.accountType,
+            canViewChannels: perms.canViewChannels,
+            allowedChannelIds: perms.allowedChannelIds,
+          };
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({
-          telegramId: numericId,
-          canViewChannels: perms.canViewChannels,
-          allowedChannelIds: perms.allowedChannelIds,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       if (res.status === 401) {
         onAuthExpired();
@@ -169,16 +194,24 @@ export const OwnerManagerModal: React.FC<OwnerManagerModalProps> = ({
       if (Array.isArray(data.owners)) setOwners(data.owners);
       setNewOwnerId('');
       setPendingOwnerId(null);
-      const namePart = data.owner?.fullName || `ID ${numericId}`;
+      setEditingOwner(null);
+      const roleWord = perms.accountType === 'admin' ? 'ADMIN' : 'Foydalanuvchi';
       const chNote = perms.canViewChannels
         ? perms.allowedChannelIds.length > 0
-          ? `(${perms.allowedChannelIds.length} ta tanlangan kanal ochiq)`
+          ? `(${perms.allowedChannelIds.length} ta kanal ochiq)`
           : '(barcha kanallar ochiq)'
-        : '(alohida — bizning kanallar yopiq)';
-      setFeedback({ type: 'ok', text: `✓ ${namePart} ADMIN sifatida qo‘shildi ${chNote}` });
+        : '(alohida — kanallar yopiq)';
+      const namePart = data.owner?.fullName || `ID ${numericId}`;
+      setFeedback({
+        type: 'ok',
+        text: isEdit
+          ? `✓ ID ${numericId} yangilandi: ${roleWord} ${chNote}`
+          : `✓ ${namePart} — ${roleWord} sifatida qo‘shildi ${chNote}`,
+      });
       onOwnersUpdated?.();
     } catch (err) {
       setPendingOwnerId(null);
+      setEditingOwner(null);
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error' });
     } finally {
       setAdding(false);
@@ -223,9 +256,9 @@ export const OwnerManagerModal: React.FC<OwnerManagerModalProps> = ({
               <Users className="w-4 h-4 text-blue-600 shrink-0" />
               <span>{viewerIsSuperAdmin ? `${t.ownersTitle} (${owners.length})` : 'ADMIN profili'}</span>
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
               {viewerIsSuperAdmin
-                ? `Asosiy: ${owners.filter((o) => o.source === 'env' || o.isSuperAdmin).length} · Qo‘shilgan: ${owners.filter((o) => o.source !== 'env' && !o.isSuperAdmin).length} · Jami: ${owners.length}`
+                ? `Asosiy: ${owners.filter((o) => o.source === 'env' || o.isSuperAdmin).length} · Admin: ${owners.filter((o) => o.source !== 'env' && !o.isSuperAdmin && o.accountType === 'admin').length} · Foydalanuvchi: ${owners.filter((o) => o.source !== 'env' && !o.isSuperAdmin && o.accountType !== 'admin').length}`
                 : t.ownersDesc}
             </p>
           </div>
@@ -240,23 +273,35 @@ export const OwnerManagerModal: React.FC<OwnerManagerModalProps> = ({
         </div>
 
         {viewerIsSuperAdmin && (
-          <form onSubmit={handleAdd} className="flex flex-col sm:flex-row gap-2">
+          <form onSubmit={handleAdd} className="space-y-2">
             <input
               type="text"
               inputMode="numeric"
               value={newOwnerId}
               onChange={(e) => setNewOwnerId(e.target.value)}
-              placeholder={t.addOwnerPlaceholder}
-              className="flex-1 px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              placeholder="Telegram ID kiriting (masalan: 123456789)"
+              className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
             />
-            <button
-              type="submit"
-              disabled={adding}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>{adding ? t.addingOwner : t.addOwnerBtn}</span>
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={adding}
+                onClick={() => openAddWithType('admin')}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Admin qo‘shish</span>
+              </button>
+              <button
+                type="button"
+                disabled={adding}
+                onClick={() => openAddWithType('user')}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Foydalanuvchi qo‘shish</span>
+              </button>
+            </div>
           </form>
         )}
 
@@ -299,24 +344,42 @@ export const OwnerManagerModal: React.FC<OwnerManagerModalProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-500 tabular-nums">
+                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-500 tabular-nums flex-wrap">
                         <span>{owner.id}</span>
                         <span>·</span>
-                        <span>{viewerIsSuperAdmin && isMain ? t.envBadge : t.addedBadge}</span>
+                        <span>
+                          {viewerIsSuperAdmin && isMain
+                            ? 'Asosiy (himoyalangan)'
+                            : viewerIsSuperAdmin && owner.accountType !== 'admin'
+                              ? 'Foydalanuvchi'
+                              : 'ADMIN'}
+                        </span>
                       </div>
                     </div>
                   </div>
 
                   {viewerIsSuperAdmin && !isMain && !owner.isSelf && (
-                    <button
-                      type="button"
-                      disabled={removingId === owner.id}
-                      onClick={() => void handleRemove(owner.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded border border-rose-200 dark:border-rose-900/50 shrink-0 disabled:opacity-50"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>{t.removeOwnerBtn}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingOwnerId(null);
+                          setEditingOwner(owner);
+                        }}
+                        title="Tahrirlash"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded border border-blue-200 dark:border-blue-900/50"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={removingId === owner.id}
+                        onClick={() => void handleRemove(owner.id)}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded border border-rose-200 dark:border-rose-900/50 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   )}
                 </div>
               );
@@ -326,12 +389,20 @@ export const OwnerManagerModal: React.FC<OwnerManagerModalProps> = ({
       </div>
 
       <AddOwnerPermissionModal
-        open={pendingOwnerId !== null}
-        telegramId={pendingOwnerId}
+        open={pendingOwnerId !== null || editingOwner !== null}
+        mode={editingOwner ? 'edit' : 'add'}
+        telegramId={editingOwner ? editingOwner.id : pendingOwnerId}
+        displayName={editingOwner?.fullName || (editingOwner?.username ? `@${editingOwner.username}` : null)}
+        initialAccountType={editingOwner ? (editingOwner.accountType === 'admin' ? 'admin' : 'user') : pendingAccountType}
+        initialCanViewChannels={editingOwner ? Boolean(editingOwner.permissions?.canViewChannels ?? editingOwner.canViewChannels) : false}
+        initialAllowedChannelIds={editingOwner?.permissions?.allowedChannelIds ?? []}
         channels={availableChannels}
         busy={adding}
-        onCancel={() => setPendingOwnerId(null)}
-        onConfirm={(perms) => void handleConfirmAdd(perms)}
+        onCancel={() => {
+          setPendingOwnerId(null);
+          setEditingOwner(null);
+        }}
+        onConfirm={(perms) => void handleConfirmModal(perms)}
       />
     </div>
   );

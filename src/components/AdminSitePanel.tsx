@@ -6,6 +6,7 @@ import {
   Image as ImageIcon,
   LayoutDashboard,
   Palette,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Save,
@@ -17,12 +18,15 @@ import {
 } from 'lucide-react';
 import {
   ACCENT_THEME_MAP,
+  GLASS_THEME_MAP,
+  type AccountType,
   type SiteAccent,
   type SiteConfig,
+  type SiteGlassColor,
   type SiteStats,
 } from '../lib/siteConfig';
 import type { AuthOwnerProfile } from './LockScreen';
-import { AddOwnerPermissionModal } from './AddOwnerPermissionModal';
+import { AddOwnerPermissionModal, type OwnerPermissionPayload } from './AddOwnerPermissionModal';
 
 type AdminSubTab = 'login' | 'home' | 'ai' | 'design' | 'users' | 'stats';
 
@@ -133,20 +137,18 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   // Owners management state
   const [owners, setOwners] = useState<OwnerEntry[]>([]);
   const [availableChannels, setAvailableChannels] = useState<AvailableChannelEntry[]>([]);
-  const [permDrafts, setPermDrafts] = useState<Record<number, { canViewChannels: boolean; allowedChannelIds: number[] }>>({});
+  const [permDrafts, setPermDrafts] = useState<
+    Record<number, { accountType: AccountType; canViewChannels: boolean; allowedChannelIds: number[] }>
+  >({});
   const [savingPermId, setSavingPermId] = useState<number | null>(null);
   const [ownersLoading, setOwnersLoading] = useState<boolean>(false);
   const [newOwnerId, setNewOwnerId] = useState<string>('');
   const [pendingOwnerId, setPendingOwnerId] = useState<number | null>(null);
+  const [pendingAccountType, setPendingAccountType] = useState<AccountType>('user');
+  const [editingOwner, setEditingOwner] = useState<OwnerEntry | null>(null);
   const [ownerActionBusy, setOwnerActionBusy] = useState<boolean>(false);
   const [ownerMsg, setOwnerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (!isSuperAdmin && subTab !== 'stats' && subTab !== 'users') {
-      setSubTab('stats');
-    }
-  }, [isSuperAdmin, subTab]);
 
   useEffect(() => {
     setDraft(cloneConfig(siteConfig));
@@ -155,9 +157,13 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   const accent = ACCENT_THEME_MAP[draft.design.accent] ?? ACCENT_THEME_MAP.blue;
 
   const hydratePermDrafts = useCallback((list: OwnerEntry[]) => {
-    const next: Record<number, { canViewChannels: boolean; allowedChannelIds: number[] }> = {};
+    const next: Record<
+      number,
+      { accountType: AccountType; canViewChannels: boolean; allowedChannelIds: number[] }
+    > = {};
     for (const o of list) {
       next[o.id] = {
+        accountType: o.accountType === 'admin' ? 'admin' : 'user',
         canViewChannels: Boolean(o.permissions?.canViewChannels ?? o.canViewChannels ?? false),
         allowedChannelIds: Array.isArray(o.permissions?.allowedChannelIds)
           ? [...o.permissions.allowedChannelIds]
@@ -303,56 +309,82 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
     }
   };
 
-  const handleAddOwner = (e: React.FormEvent) => {
-    e.preventDefault();
+  const openAddOwnerWithType = (type: AccountType) => {
     const numericId = Number(newOwnerId.trim());
     if (!Number.isInteger(numericId) || numericId <= 0) {
       setOwnerMsg({ type: 'err', text: 'To‘g‘ri Telegram ID kiriting (masalan: 123456789).' });
       return;
     }
     setOwnerMsg(null);
+    setEditingOwner(null);
+    setPendingAccountType(type);
     setPendingOwnerId(numericId);
   };
 
-  const handleConfirmAddOwner = async (perms: { canViewChannels: boolean; allowedChannelIds: number[] }) => {
-    if (!pendingOwnerId) return;
-    const numericId = pendingOwnerId;
+  const handleAddOwner = (e: React.FormEvent) => {
+    e.preventDefault();
+    openAddOwnerWithType('admin');
+  };
+
+  const handleConfirmOwnerModal = async (perms: OwnerPermissionPayload) => {
+    const isEdit = Boolean(editingOwner);
+    const numericId = isEdit ? editingOwner!.id : pendingOwnerId;
+    if (!numericId) return;
     setOwnerActionBusy(true);
     setOwnerMsg(null);
     try {
-      const res = await fetch('/api/studio/owners/add', {
+      const endpoint = isEdit
+        ? `/api/studio/owners/${numericId}/permissions`
+        : '/api/studio/owners/add';
+      const payload = isEdit
+        ? {
+            accountType: perms.accountType,
+            canViewChannels: perms.canViewChannels,
+            allowedChannelIds: perms.allowedChannelIds,
+          }
+        : {
+            telegramId: numericId,
+            accountType: perms.accountType,
+            canViewChannels: perms.canViewChannels,
+            allowedChannelIds: perms.allowedChannelIds,
+          };
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({
-          telegramId: numericId,
-          canViewChannels: perms.canViewChannels,
-          allowedChannelIds: perms.allowedChannelIds,
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.status === 401) {
         onAuthExpired();
         return;
       }
       const data = (await res.json()) as { owners?: OwnerEntry[]; error?: string };
-      if (!res.ok) throw new Error(data.error || 'ADMIN qo‘shib bo‘lmadi.');
+      if (!res.ok) throw new Error(data.error || 'Amalni bajarib bo‘lmadi.');
       const nextList = data.owners ?? [];
       setOwners(nextList);
       hydratePermDrafts(nextList);
       setNewOwnerId('');
       setPendingOwnerId(null);
+      setEditingOwner(null);
+      const roleWord = perms.accountType === 'admin' ? 'ADMIN' : 'Foydalanuvchi';
       const chNote = perms.canViewChannels
         ? perms.allowedChannelIds.length > 0
-          ? `${perms.allowedChannelIds.length} ta tanlangan kanal ochiq qilindi.`
-          : 'Barcha ulangan kanallar ochiq qilindi.'
+          ? `${perms.allowedChannelIds.length} ta tanlangan kanal ochiq.`
+          : 'Barcha ulangan kanallar ochiq.'
         : 'Alohida rejim: bizning kanallarimiz yopiq.';
-      setOwnerMsg({ type: 'ok', text: `ID ${numericId} qo‘shildi. ${chNote}` });
+      setOwnerMsg({
+        type: 'ok',
+        text: isEdit
+          ? `ID ${numericId} yangilandi (${roleWord}). ${chNote}`
+          : `ID ${numericId} — ${roleWord} sifatida qo‘shildi. ${chNote}`,
+      });
       onOwnersUpdated();
       refreshStatsRef.current();
     } catch (err) {
       setPendingOwnerId(null);
+      setEditingOwner(null);
       setOwnerMsg({
         type: 'err',
         text: err instanceof Error ? err.message : 'Xatolik yuz berdi.',
@@ -363,7 +395,11 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   };
 
   const handleSavePermissions = async (targetId: number) => {
-    const perm = permDrafts[targetId] ?? { canViewChannels: false, allowedChannelIds: [] };
+    const perm = permDrafts[targetId] ?? {
+      accountType: 'user' as AccountType,
+      canViewChannels: false,
+      allowedChannelIds: [],
+    };
     setSavingPermId(targetId);
     setOwnerMsg(null);
     try {
@@ -374,6 +410,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
+          accountType: perm.accountType,
           canViewChannels: perm.canViewChannels,
           allowedChannelIds: perm.allowedChannelIds,
         }),
@@ -435,21 +472,16 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   };
 
   const activeTopic = draft.aiTopics[selectedTopicIdx] ?? draft.aiTopics[0];
-  const isCmsTab = isSuperAdmin && subTab !== 'users' && subTab !== 'stats';
+  const isCmsTab = subTab !== 'users' && subTab !== 'stats';
 
-  const navTabs: Array<{ id: AdminSubTab; label: string; icon: React.ReactNode }> = isSuperAdmin
-    ? [
-        { id: 'login', label: 'Kirish oynasi', icon: <Shield className="w-3.5 h-3.5" /> },
-        { id: 'home', label: 'Bosh sahifa', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
-        { id: 'ai', label: 'AI ma’lumotlari', icon: <BookOpen className="w-3.5 h-3.5" /> },
-        { id: 'design', label: 'Dizayn & Animatsiya', icon: <Palette className="w-3.5 h-3.5" /> },
-        { id: 'users', label: 'Foydalanuvchilar', icon: <Users className="w-3.5 h-3.5" /> },
-        { id: 'stats', label: 'Statistika', icon: <BarChart3 className="w-3.5 h-3.5" /> },
-      ]
-    : [
-        { id: 'stats', label: 'Statistika', icon: <BarChart3 className="w-3.5 h-3.5" /> },
-        { id: 'users', label: 'Profil', icon: <Users className="w-3.5 h-3.5" /> },
-      ];
+  const navTabs: Array<{ id: AdminSubTab; label: string; icon: React.ReactNode }> = [
+    { id: 'login', label: 'Kirish oynasi', icon: <Shield className="w-3.5 h-3.5" /> },
+    { id: 'home', label: 'Bosh sahifa', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
+    { id: 'ai', label: 'AI ma’lumotlari', icon: <BookOpen className="w-3.5 h-3.5" /> },
+    { id: 'design', label: 'Dizayn & Animatsiya', icon: <Palette className="w-3.5 h-3.5" /> },
+    { id: 'users', label: isSuperAdmin ? 'Foydalanuvchilar' : 'Profil', icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'stats', label: 'Statistika', icon: <BarChart3 className="w-3.5 h-3.5" /> },
+  ];
 
   const inputClass =
     'w-full px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/35 text-slate-900 dark:text-slate-100';
@@ -969,6 +1001,55 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
             </div>
           </div>
 
+          {/* Mobile Glass Lens Color Picker */}
+          <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <div>
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                Glass Lens (Shisha menyu) rangi
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Telefondagi pastki shisha panel va siljiydigan oyna rangini tanlang. «O‘zgarishlarni saqlash» tugmasini bosing.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {(Object.keys(GLASS_THEME_MAP) as SiteGlassColor[]).map((key) => {
+                const g = GLASS_THEME_MAP[key];
+                const active = (draft.design.glassColor ?? 'ocean') === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() =>
+                      setDraft((p) => ({ ...p, design: { ...p.design, glassColor: key } }))
+                    }
+                    className={`nexus-btn-press flex items-center gap-3 p-3 rounded-xl border text-left transition-all ${
+                      active
+                        ? 'border-slate-900 dark:border-white bg-slate-50 dark:bg-slate-800/80 ring-1 ring-slate-900/15 dark:ring-white/20'
+                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <span
+                      className="w-10 h-6 rounded-full shrink-0 flex items-center justify-start px-1 border"
+                      style={{ background: g.dockBg, borderColor: g.dockBorder }}
+                    >
+                      <span
+                        className="w-4 h-4 rounded-full border"
+                        style={{
+                          background: g.lensBg,
+                          borderColor: g.lensBorder,
+                          boxShadow: `0 0 8px ${g.lensGlow}`,
+                        }}
+                      />
+                    </span>
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                      {g.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
             <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
               Animatsiya va interaktiv effektlar
@@ -1058,10 +1139,10 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
           {isSuperAdmin && (
             <form
               onSubmit={(e) => void handleAddOwner(e)}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row gap-3 items-stretch sm:items-end"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col gap-3"
             >
               <div className="flex-1">
-                <label className={labelClass}>Yangi ADMIN Telegram ID raqami</label>
+                <label className={labelClass}>Yangi hisob Telegram ID raqami</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -1071,24 +1152,44 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                   className={`${inputClass} font-mono tabular-nums`}
                 />
               </div>
-              <button
-                type="submit"
-                disabled={ownerActionBusy}
-                className={`nexus-btn-press inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 whitespace-nowrap ${accent.primaryBg} ${accent.primaryHover}`}
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>ADMIN qo‘shish</span>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={ownerActionBusy}
+                  onClick={() => openAddOwnerWithType('admin')}
+                  className="nexus-btn-press inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg disabled:opacity-50 whitespace-nowrap"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Admin qo‘shish</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={ownerActionBusy}
+                  onClick={() => openAddOwnerWithType('user')}
+                  className={`nexus-btn-press inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 whitespace-nowrap ${accent.primaryBg} ${accent.primaryHover}`}
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Foydalanuvchi qo‘shish</span>
+                </button>
+              </div>
             </form>
           )}
 
           <AddOwnerPermissionModal
-            open={pendingOwnerId !== null}
-            telegramId={pendingOwnerId}
+            open={pendingOwnerId !== null || editingOwner !== null}
+            mode={editingOwner ? 'edit' : 'add'}
+            telegramId={editingOwner ? editingOwner.id : pendingOwnerId}
+            displayName={editingOwner?.fullName || (editingOwner?.username ? `@${editingOwner.username}` : null)}
+            initialAccountType={editingOwner ? (editingOwner.accountType === 'admin' ? 'admin' : 'user') : pendingAccountType}
+            initialCanViewChannels={editingOwner ? Boolean(editingOwner.permissions?.canViewChannels ?? editingOwner.canViewChannels) : false}
+            initialAllowedChannelIds={editingOwner?.permissions?.allowedChannelIds ?? []}
             channels={availableChannels}
             busy={ownerActionBusy}
-            onCancel={() => setPendingOwnerId(null)}
-            onConfirm={(perms) => void handleConfirmAddOwner(perms)}
+            onCancel={() => {
+              setPendingOwnerId(null);
+              setEditingOwner(null);
+            }}
+            onConfirm={(perms) => void handleConfirmOwnerModal(perms)}
           />
 
           {ownerMsg && (
@@ -1107,11 +1208,11 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div>
                 <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                  {isSuperAdmin ? `Tasdiqlangan ADMIN lar (${owners.length})` : 'ADMIN profili'}
+                  {isSuperAdmin ? `Adminlar va foydalanuvchilar (${owners.length})` : 'ADMIN profili'}
                 </h3>
                 {isSuperAdmin && (
                   <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
-                    Asosiy: {owners.filter((o) => o.source === 'env' || o.isSuperAdmin).length} · Qo‘shilgan: {owners.filter((o) => o.source !== 'env' && !o.isSuperAdmin).length} · Jami: {owners.length}
+                    Asosiy: {owners.filter((o) => o.source === 'env' || o.isSuperAdmin).length} · Admin: {owners.filter((o) => o.source !== 'env' && !o.isSuperAdmin && o.accountType === 'admin').length} · Foydalanuvchi: {owners.filter((o) => o.source !== 'env' && !o.isSuperAdmin && o.accountType !== 'admin').length}
                   </p>
                 )}
               </div>
@@ -1135,6 +1236,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                 {owners.map((owner) => {
                   const isProtected = owner.source === 'env' || owner.isSuperAdmin;
                   const perm = permDrafts[owner.id] ?? {
+                    accountType: (owner.accountType === 'admin' ? 'admin' : 'user') as AccountType,
                     canViewChannels: Boolean(owner.permissions?.canViewChannels ?? owner.canViewChannels ?? false),
                     allowedChannelIds: owner.permissions?.allowedChannelIds ?? [],
                   };
@@ -1155,12 +1257,16 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                             {owner.username ? ` · @${owner.username}` : ''}
                             {' · '}
                             {owner.isRootOwner
-                              ? 'Asosiy Egasi (Yashirin · O‘chirib bo‘lmaydi)'
+                              ? 'Asosiy ADMIN (Himoyalangan)'
                               : isProtected
-                                ? 'Asosiy ADMIN (O‘chirib bo‘lmaydi)'
-                                : perm.canViewChannels
-                                  ? 'Qo‘shilgan · Kanallar ochiq'
-                                  : 'Qo‘shilgan · Kanallar yopiq'}
+                                ? 'Asosiy ADMIN (Himoyalangan)'
+                                : perm.accountType === 'admin'
+                                  ? perm.canViewChannels
+                                    ? 'ADMIN · Kanallar ochiq'
+                                    : 'ADMIN · Kanallar yopiq'
+                                  : perm.canViewChannels
+                                    ? 'Foydalanuvchi · Kanallar ochiq'
+                                    : 'Foydalanuvchi · Kanallar yopiq'}
                           </p>
                         </div>
 
@@ -1184,39 +1290,72 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                               </button>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmRemoveId(owner.id)}
-                              className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/70 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Chiqarish</span>
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPendingOwnerId(null);
+                                  setEditingOwner(owner);
+                                }}
+                                className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/70 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Tahrirlash</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveId(owner.id)}
+                                className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/70 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Chiqarish</span>
+                              </button>
+                            </div>
                           )
                         )}
                       </div>
 
-                      {/* Per-admin channel visibility controls (ONLY super-admins edit added admins) */}
+                      {/* Per-account role & channel visibility controls (ONLY super-admins edit added accounts) */}
                       {isSuperAdmin && !isProtected && (
                         <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-3">
-                            <label className="flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
-                              <input
-                                type="checkbox"
-                                checked={perm.canViewChannels}
+                            <div className="flex flex-wrap items-center gap-3">
+                              <select
+                                value={perm.accountType}
                                 onChange={(e) =>
                                   setPermDrafts((prev) => ({
                                     ...prev,
                                     [owner.id]: {
-                                      canViewChannels: e.target.checked,
-                                      allowedChannelIds: e.target.checked ? perm.allowedChannelIds : [],
+                                      ...perm,
+                                      accountType: e.target.value === 'admin' ? 'admin' : 'user',
                                     },
                                   }))
                                 }
-                                className="w-4 h-4 accent-blue-600 rounded"
-                              />
-                              <span>Ulangan kanallar bu adminga ko‘rinsin</span>
-                            </label>
+                                aria-label="Hisob turi"
+                                className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+                              >
+                                <option value="admin">ADMIN</option>
+                                <option value="user">Foydalanuvchi</option>
+                              </select>
+                              <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
+                                <input
+                                  type="checkbox"
+                                  checked={perm.canViewChannels}
+                                  onChange={(e) =>
+                                    setPermDrafts((prev) => ({
+                                      ...prev,
+                                      [owner.id]: {
+                                        ...perm,
+                                        canViewChannels: e.target.checked,
+                                        allowedChannelIds: e.target.checked ? perm.allowedChannelIds : [],
+                                      },
+                                    }))
+                                  }
+                                  className="w-4 h-4 accent-blue-600 rounded"
+                                />
+                                <span>Kanallar ko‘rinsin</span>
+                              </label>
+                            </div>
                             <button
                               type="button"
                               disabled={savingPermId === owner.id}
@@ -1254,6 +1393,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                                           setPermDrafts((prev) => ({
                                             ...prev,
                                             [owner.id]: {
+                                              ...perm,
                                               canViewChannels: true,
                                               allowedChannelIds: nextIds,
                                             },
@@ -1300,8 +1440,12 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
             {[
               { label: 'Ulangan kanallar', value: stats?.channelsCount },
               { label: 'Jami nashr postlar', value: stats?.totalPublishedPosts },
-              { label: 'Tasdiqlangan adminlar', value: stats?.ownersCount },
-              { label: 'Faol sessiyalar', value: stats?.activeSessionsCount },
+              ...(isSuperAdmin
+                ? [
+                    { label: 'Tasdiqlangan adminlar', value: stats?.ownersCount },
+                    { label: 'Faol sessiyalar', value: stats?.activeSessionsCount },
+                  ]
+                : []),
               { label: 'Rejalashtirilgan postlar', value: stats?.scheduledPostsCount },
               { label: 'Faol eslatmalar', value: stats?.remindersCount },
               {
@@ -1343,37 +1487,38 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
       {isCmsTab && (
         <div className="sticky bottom-20 lg:bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 p-3.5 sm:p-4 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-lg shadow-slate-900/5">
           <div className="flex items-center gap-2">
-            {confirmReset ? (
-              <>
-                <span className="text-xs font-medium text-rose-600 dark:text-rose-400">
-                  Standart holatga qaytarilsinmi?
-                </span>
+            {isSuperAdmin &&
+              (confirmReset ? (
+                <>
+                  <span className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                    Standart holatga qaytarilsinmi?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={resetting}
+                    onClick={() => void handleReset()}
+                    className="nexus-btn-press px-3 py-1.5 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-lg"
+                  >
+                    {resetting ? 'Qaytarilmoqda...' : 'Ha, qaytarish'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    Bekor
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  disabled={resetting}
-                  onClick={() => void handleReset()}
-                  className="nexus-btn-press px-3 py-1.5 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-lg"
+                  onClick={() => setConfirmReset(true)}
+                  className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
-                  {resetting ? 'Qaytarilmoqda...' : 'Ha, qaytarish'}
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Standart holat</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg"
-                >
-                  Bekor
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmReset(true)}
-                className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Standart holat</span>
-              </button>
-            )}
+              ))}
           </div>
 
           <button

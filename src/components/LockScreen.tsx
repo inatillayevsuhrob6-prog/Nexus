@@ -22,8 +22,11 @@ export interface AuthOwnerProfile {
   source?: 'env' | 'added';
   isSuperAdmin?: boolean;
   isRootOwner?: boolean;
+  isPanelAdmin?: boolean;
+  accountType?: 'admin' | 'user';
   canViewChannels?: boolean;
   permissions?: {
+    accountType?: 'admin' | 'user';
     canViewChannels: boolean;
     allowedChannelIds: number[];
   };

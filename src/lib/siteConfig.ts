@@ -1,4 +1,6 @@
 export type SiteAccent = 'blue' | 'indigo' | 'emerald' | 'rose' | 'amber';
+export type SiteGlassColor = 'ocean' | 'emerald' | 'violet' | 'amber' | 'rose' | 'slate';
+export type AccountType = 'admin' | 'user';
 
 export interface AiTopicItem {
   id: string;
@@ -40,6 +42,7 @@ export interface SiteConfig {
   aiTopics: AiTopicItem[];
   design: {
     accent: SiteAccent;
+    glassColor?: SiteGlassColor;
     animationsEnabled: boolean;
     cursorEffectEnabled: boolean;
     defaultTheme: 'light' | 'dark';
@@ -48,6 +51,7 @@ export interface SiteConfig {
 }
 
 export interface OwnerPermissions {
+  accountType?: AccountType;
   canViewChannels: boolean;
   allowedChannelIds: number[];
 }
@@ -64,8 +68,110 @@ export interface SiteStats {
   updatedAt: string | null;
   currentUserIsSuperAdmin?: boolean;
   currentUserIsRootOwner?: boolean;
+  currentUserIsPanelAdmin?: boolean;
+  currentUserAccountType?: AccountType;
   currentUserCanViewChannels?: boolean;
 }
+
+export interface GlassThemeTokens {
+  label: string;
+  swatch: string;
+  dockBg: string;
+  dockBorder: string;
+  lensBg: string;
+  lensBorder: string;
+  lensGlow: string;
+  activeIcon: string;
+  activeDropShadow: string;
+  inactiveIcon: string;
+}
+
+export const GLASS_THEME_MAP: Record<SiteGlassColor, GlassThemeTokens> = {
+  ocean: {
+    label: 'Ko‘k shisha',
+    swatch: '#38bdf8',
+    dockBg:
+      'linear-gradient(145deg, rgba(28, 45, 68, 0.78) 0%, rgba(12, 22, 38, 0.86) 55%, rgba(22, 41, 66, 0.82) 100%)',
+    dockBorder: 'rgba(241, 245, 249, 0.36)',
+    lensBg:
+      'radial-gradient(120% 90% at 30% 10%, rgba(255,255,255,0.28) 0%, rgba(125,211,252,0.12) 45%, rgba(15,23,42,0.36) 100%), linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(148,163,184,0.06) 50%, rgba(56,189,248,0.14) 100%)',
+    lensBorder: 'rgba(241, 245, 249, 0.52)',
+    lensGlow: 'rgba(125, 211, 252, 0.45)',
+    activeIcon: '#7dd3fc',
+    activeDropShadow: 'drop-shadow(0 0 10px rgba(125, 211, 252, 0.82))',
+    inactiveIcon: 'rgba(226, 232, 240, 0.8)',
+  },
+  emerald: {
+    label: 'Zumrad shisha',
+    swatch: '#34d399',
+    dockBg:
+      'linear-gradient(145deg, rgba(16, 46, 42, 0.8) 0%, rgba(8, 24, 24, 0.88) 55%, rgba(14, 42, 36, 0.82) 100%)',
+    dockBorder: 'rgba(209, 250, 229, 0.34)',
+    lensBg:
+      'radial-gradient(120% 90% at 30% 10%, rgba(255,255,255,0.26) 0%, rgba(110,231,183,0.14) 45%, rgba(6,28,24,0.38) 100%), linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(52,211,153,0.12) 100%)',
+    lensBorder: 'rgba(209, 250, 229, 0.5)',
+    lensGlow: 'rgba(52, 211, 153, 0.44)',
+    activeIcon: '#6ee7b7',
+    activeDropShadow: 'drop-shadow(0 0 10px rgba(110, 231, 183, 0.82))',
+    inactiveIcon: 'rgba(226, 232, 240, 0.8)',
+  },
+  violet: {
+    label: 'Binafsha shisha',
+    swatch: '#a78bfa',
+    dockBg:
+      'linear-gradient(145deg, rgba(38, 30, 68, 0.8) 0%, rgba(18, 14, 38, 0.88) 55%, rgba(34, 26, 62, 0.82) 100%)',
+    dockBorder: 'rgba(237, 233, 254, 0.36)',
+    lensBg:
+      'radial-gradient(120% 90% at 30% 10%, rgba(255,255,255,0.26) 0%, rgba(196,181,253,0.14) 45%, rgba(24,18,48,0.38) 100%), linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(167,139,250,0.14) 100%)',
+    lensBorder: 'rgba(237, 233, 254, 0.52)',
+    lensGlow: 'rgba(167, 139, 250, 0.46)',
+    activeIcon: '#c4b5fd',
+    activeDropShadow: 'drop-shadow(0 0 10px rgba(196, 181, 253, 0.84))',
+    inactiveIcon: 'rgba(226, 232, 240, 0.8)',
+  },
+  amber: {
+    label: 'Oltin shisha',
+    swatch: '#fbbf24',
+    dockBg:
+      'linear-gradient(145deg, rgba(48, 36, 24, 0.82) 0%, rgba(24, 18, 14, 0.9) 55%, rgba(44, 32, 22, 0.84) 100%)',
+    dockBorder: 'rgba(254, 243, 199, 0.34)',
+    lensBg:
+      'radial-gradient(120% 90% at 30% 10%, rgba(255,255,255,0.26) 0%, rgba(252,211,77,0.14) 45%, rgba(30,22,14,0.38) 100%), linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(251,191,36,0.14) 100%)',
+    lensBorder: 'rgba(254, 243, 199, 0.5)',
+    lensGlow: 'rgba(251, 191, 36, 0.42)',
+    activeIcon: '#fcd34d',
+    activeDropShadow: 'drop-shadow(0 0 10px rgba(252, 211, 77, 0.78))',
+    inactiveIcon: 'rgba(241, 245, 249, 0.8)',
+  },
+  rose: {
+    label: 'Yoqut shisha',
+    swatch: '#fb7185',
+    dockBg:
+      'linear-gradient(145deg, rgba(52, 24, 36, 0.82) 0%, rgba(26, 12, 20, 0.9) 55%, rgba(48, 22, 34, 0.84) 100%)',
+    dockBorder: 'rgba(255, 228, 230, 0.34)',
+    lensBg:
+      'radial-gradient(120% 90% at 30% 10%, rgba(255,255,255,0.26) 0%, rgba(253,164,175,0.14) 45%, rgba(34,14,24,0.38) 100%), linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(251,113,133,0.14) 100%)',
+    lensBorder: 'rgba(255, 228, 230, 0.5)',
+    lensGlow: 'rgba(251, 113, 133, 0.44)',
+    activeIcon: '#fda4af',
+    activeDropShadow: 'drop-shadow(0 0 10px rgba(253, 164, 175, 0.82))',
+    inactiveIcon: 'rgba(241, 245, 249, 0.8)',
+  },
+  slate: {
+    label: 'Kumush shisha',
+    swatch: '#cbd5e1',
+    dockBg:
+      'linear-gradient(145deg, rgba(36, 44, 56, 0.78) 0%, rgba(16, 22, 30, 0.86) 55%, rgba(30, 38, 50, 0.82) 100%)',
+    dockBorder: 'rgba(248, 250, 252, 0.4)',
+    lensBg:
+      'radial-gradient(120% 90% at 30% 10%, rgba(255,255,255,0.32) 0%, rgba(226,232,240,0.12) 45%, rgba(15,23,42,0.36) 100%), linear-gradient(180deg, rgba(255,255,255,0.16) 0%, rgba(226,232,240,0.12) 100%)',
+    lensBorder: 'rgba(248, 250, 252, 0.58)',
+    lensGlow: 'rgba(226, 232, 240, 0.42)',
+    activeIcon: '#f8fafc',
+    activeDropShadow: 'drop-shadow(0 0 10px rgba(248, 250, 252, 0.78))',
+    inactiveIcon: 'rgba(203, 213, 225, 0.82)',
+  },
+};
 
 export const ACCENT_THEME_MAP: Record<
   SiteAccent,
@@ -303,6 +409,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   ],
   design: {
     accent: 'blue',
+    glassColor: 'ocean',
     animationsEnabled: true,
     cursorEffectEnabled: true,
     defaultTheme: 'light',

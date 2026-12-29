@@ -1091,8 +1091,10 @@ async function generateUnifiedReply(
 }
 
 type OwnerRole = 'owner1' | 'owner2' | 'owner' | 'stranger';
+type AccountType = 'admin' | 'user';
 
 interface OwnerPermissions {
+  accountType?: AccountType;
   canViewChannels: boolean;
   allowedChannelIds: number[];
 }
@@ -1104,6 +1106,8 @@ interface OwnerProfile {
   source?: 'env' | 'added';
   isSuperAdmin?: boolean;
   isRootOwner?: boolean;
+  isPanelAdmin?: boolean;
+  accountType?: AccountType;
   canViewChannels?: boolean;
   permissions?: OwnerPermissions;
   fullName: string | null;
@@ -1166,18 +1170,24 @@ function isSuperAdminId(telegramId: number): boolean {
 
 function getOwnerPermissions(telegramId: number): OwnerPermissions {
   if (isSuperAdminId(telegramId)) {
-    return { canViewChannels: true, allowedChannelIds: [] };
+    return { accountType: 'admin', canViewChannels: true, allowedChannelIds: [] };
   }
   const stored = ownerPermissions.get(telegramId);
   if (!stored) {
-    return { canViewChannels: false, allowedChannelIds: [] };
+    return { accountType: 'user', canViewChannels: false, allowedChannelIds: [] };
   }
   return {
+    accountType: stored.accountType === 'admin' ? 'admin' : 'user',
     canViewChannels: Boolean(stored.canViewChannels),
     allowedChannelIds: Array.isArray(stored.allowedChannelIds)
       ? stored.allowedChannelIds.filter((id) => Number.isInteger(id) && id !== 0)
       : [],
   };
+}
+
+function isPanelAdminId(telegramId: number): boolean {
+  if (isSuperAdminId(telegramId)) return true;
+  return getOwnerPermissions(telegramId).accountType === 'admin';
 }
 
 function canOwnerViewChannel(telegramId: number, chatId: number): boolean {
@@ -1201,11 +1211,10 @@ function getVisibleChannelsForOwner(telegramId: number, list: ConnectedChannel[]
 
 function canViewerSeeOwner(viewerId: number, targetId: number): boolean {
   if (viewerId === targetId) return true;
-  // Both founding super-admins (OWNER_ID_1 & OWNER_ID_2) see each other and ALL added admins
+  // Both founding super-admins (OWNER_ID_1 & OWNER_ID_2) see each other and ALL admins & users
   if (isSuperAdminId(viewerId)) return true;
-  // Added admins / buyers can NEVER see founding super-admins or their main-admin status
-  if (isSuperAdminId(targetId)) return false;
-  return true;
+  // Added admins & regular users only see themselves — never founding owners or other accounts
+  return false;
 }
 
 function getVisibleOwnerIdsForViewer(viewerId: number): number[] {
@@ -1234,16 +1243,27 @@ function getStealthNotificationTargets(actorId?: number, channelId?: number): nu
 function sanitizeOwnerProfileForViewer(profile: OwnerProfile, viewerId: number): OwnerProfile {
   const viewerIsSuper = isSuperAdminId(viewerId);
   const targetIsSuper = isSuperAdminId(profile.id);
+  const targetIsPanelAdmin = isPanelAdminId(profile.id);
   const rootOwner = isRootOwnerId(profile.id);
   const perms = getOwnerPermissions(profile.id);
+  const realAccountType: AccountType = targetIsSuper ? 'admin' : (perms.accountType === 'admin' ? 'admin' : 'user');
   return {
     ...profile,
-    // Never reveal founding/main-admin status to added admins / buyers
+    // Never reveal founding/main-admin status to added admins or users
     source: viewerIsSuper ? profile.source : 'added',
     isSuperAdmin: viewerIsSuper ? targetIsSuper : false,
     isRootOwner: viewerId === profile.id ? rootOwner : false,
+    // Determines whether Admin Panel tab is unlocked
+    isPanelAdmin: viewerId === profile.id || viewerIsSuper ? targetIsPanelAdmin : false,
+    // Crucial: a regular 'user' sees their own badge as 'admin' ("uziga shunde kurinsin"),
+    // while founding super-admins explicitly see 'user' ("adminlarga foydalanuvchi deb kurinsin").
+    accountType: viewerIsSuper ? realAccountType : 'admin',
     canViewChannels: perms.canViewChannels,
-    permissions: perms,
+    permissions: {
+      accountType: viewerIsSuper ? realAccountType : 'admin',
+      canViewChannels: perms.canViewChannels,
+      allowedChannelIds: perms.allowedChannelIds,
+    },
   };
 }
 
@@ -1765,6 +1785,7 @@ function readLastDailyReportDateFromDisk(): string | null {
 }
 
 type ServerSiteAccent = 'blue' | 'indigo' | 'emerald' | 'rose' | 'amber';
+type ServerSiteGlassColor = 'ocean' | 'emerald' | 'violet' | 'amber' | 'rose' | 'slate';
 
 interface ServerAiTopicItem {
   id: string;
@@ -1806,6 +1827,7 @@ interface ServerSiteConfig {
   aiTopics: ServerAiTopicItem[];
   design: {
     accent: ServerSiteAccent;
+    glassColor?: ServerSiteGlassColor;
     animationsEnabled: boolean;
     cursorEffectEnabled: boolean;
     defaultTheme: 'light' | 'dark';
@@ -1978,6 +2000,7 @@ const DEFAULT_SERVER_SITE_CONFIG: ServerSiteConfig = {
   ],
   design: {
     accent: 'blue',
+    glassColor: 'ocean',
     animationsEnabled: true,
     cursorEffectEnabled: true,
     defaultTheme: 'light',
@@ -2001,6 +2024,7 @@ function cloneServerSiteConfig(cfg: ServerSiteConfig): ServerSiteConfig {
 let siteConfig: ServerSiteConfig = cloneServerSiteConfig(DEFAULT_SERVER_SITE_CONFIG);
 
 const ALLOWED_ACCENTS = new Set<ServerSiteAccent>(['blue', 'indigo', 'emerald', 'rose', 'amber']);
+const ALLOWED_GLASS_COLORS = new Set<ServerSiteGlassColor>(['ocean', 'emerald', 'violet', 'amber', 'rose', 'slate']);
 const SAFE_LOGIN_IMAGE_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_LOGIN_IMAGE_LEN = 1_450_000;
 
@@ -2111,6 +2135,9 @@ function sanitizeSiteConfig(input: unknown, fallback: ServerSiteConfig): ServerS
     if (typeof d.accent === 'string' && ALLOWED_ACCENTS.has(d.accent as ServerSiteAccent)) {
       base.design.accent = d.accent as ServerSiteAccent;
     }
+    if (typeof d.glassColor === 'string' && ALLOWED_GLASS_COLORS.has(d.glassColor as ServerSiteGlassColor)) {
+      base.design.glassColor = d.glassColor as ServerSiteGlassColor;
+    }
     if (typeof d.animationsEnabled === 'boolean') {
       base.design.animationsEnabled = d.animationsEnabled;
     }
@@ -2148,7 +2175,11 @@ function buildServerSiteStats(viewerId?: number) {
   const remindersCount = Array.from(reminderItems.values()).filter((r) => !r.sent).length;
   const currentUserIsSuperAdmin = viewerId ? isSuperAdminId(viewerId) : false;
   const currentUserIsRootOwner = viewerId ? isRootOwnerId(viewerId) : false;
+  const currentUserIsPanelAdmin = viewerId ? isPanelAdminId(viewerId) : false;
   const currentUserCanViewChannels = viewerId ? getOwnerPermissions(viewerId).canViewChannels : false;
+  const currentUserAccountType: AccountType = currentUserIsSuperAdmin
+    ? 'admin'
+    : 'admin'; // Self-masked to 'admin' for non-super viewers; panel gate uses currentUserIsPanelAdmin
   return {
     channelsCount: visibleChannels.length,
     totalPublishedPosts,
@@ -2161,6 +2192,8 @@ function buildServerSiteStats(viewerId?: number) {
     updatedAt: siteConfig.updatedAt,
     currentUserIsSuperAdmin,
     currentUserIsRootOwner,
+    currentUserIsPanelAdmin,
+    currentUserAccountType,
     currentUserCanViewChannels,
   };
 }
@@ -2219,6 +2252,7 @@ function loadRuntimeChannels(): void {
         const oid = Number(oidStr);
         if (Number.isInteger(oid) && oid > 0 && perm && typeof perm === 'object') {
           ownerPermissions.set(oid, {
+            accountType: (perm as OwnerPermissions).accountType === 'admin' ? 'admin' : 'user',
             canViewChannels: Boolean((perm as OwnerPermissions).canViewChannels),
             allowedChannelIds: Array.isArray((perm as OwnerPermissions).allowedChannelIds)
               ? (perm as OwnerPermissions).allowedChannelIds
@@ -2353,6 +2387,7 @@ function saveRuntimeChannels(): void {
     const ownerPermissionsObj: Record<string, OwnerPermissions> = {};
     for (const [oid, perm] of ownerPermissions.entries()) {
       ownerPermissionsObj[String(oid)] = {
+        accountType: perm.accountType === 'admin' ? 'admin' : 'user',
         canViewChannels: Boolean(perm.canViewChannels),
         allowedChannelIds: Array.isArray(perm.allowedChannelIds)
           ? perm.allowedChannelIds.filter((v) => Number.isInteger(v) && v !== 0)
@@ -5422,8 +5457,8 @@ async function startServer() {
 
   app.post('/api/studio/site-config', (req: AuthenticatedRequest, res: Response) => {
     const actorId = req.ownerSession?.telegramId ?? 0;
-    if (!isSuperAdminId(actorId)) {
-      res.status(403).json({ error: 'Sayt sozlamalarini faqat asosiy ADMIN o‘zgartira oladi.' });
+    if (!isPanelAdminId(actorId)) {
+      res.status(403).json({ error: 'Sayt sozlamalarini faqat ADMIN o‘zgartira oladi.' });
       return;
     }
     const incoming = req.body?.siteConfig ?? req.body;
@@ -5489,6 +5524,12 @@ async function startServer() {
           .filter((c) => c.connected)
           .map((c) => ({ chatId: c.chatId, title: c.title, username: c.username }))
       : [];
+    const addedAdminCount = viewerIsSuper
+      ? addedIds.filter((id) => getOwnerPermissions(id).accountType === 'admin').length
+      : 0;
+    const addedUserCount = viewerIsSuper
+      ? addedIds.filter((id) => getOwnerPermissions(id).accountType !== 'admin').length
+      : 0;
     res.json({
       owners,
       owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
@@ -5496,8 +5537,11 @@ async function startServer() {
       availableChannels,
       currentUserIsSuperAdmin: viewerIsSuper,
       currentUserIsRootOwner: isRootOwnerId(currentId),
+      currentUserIsPanelAdmin: isPanelAdminId(currentId),
       mainOwnersCount: viewerIsSuper ? envIds.length : 0,
       addedOwnersCount: viewerIsSuper ? addedIds.length : owners.length,
+      adminOwnersCount: viewerIsSuper ? addedAdminCount : 0,
+      userOwnersCount: viewerIsSuper ? addedUserCount : 0,
       totalOwnersCount: owners.length,
     });
   });
@@ -5524,7 +5568,8 @@ async function startServer() {
     }
 
     addedOwnerIds.add(newId);
-    // Default added admin permissions: channels HIDDEN until super-admin explicitly enables them!
+    const accountType: AccountType = req.body?.accountType === 'admin' ? 'admin' : 'user';
+    // Default added permissions: channels HIDDEN until super-admin explicitly enables them!
     const canViewChannels = Boolean(req.body?.canViewChannels === true);
     const rawAllowed = Array.isArray(req.body?.allowedChannelIds) ? req.body.allowedChannelIds : [];
     const validAllowedIds: number[] = canViewChannels
@@ -5537,6 +5582,7 @@ async function startServer() {
         )
       : [];
     ownerPermissions.set(newId, {
+      accountType,
       canViewChannels,
       allowedChannelIds: validAllowedIds,
     });
@@ -5550,14 +5596,19 @@ async function startServer() {
       const safeFullName = addedProfile.fullName
         ? addedProfile.fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         : '';
-      // Stealth: if Root added this admin, ONLY Root + newly added admin are notified (never co-owner!)
-      const notifyIds = isRootOwnerId(actorId)
-        ? [actorId, newId]
-        : Array.from(new Set([...getStealthNotificationTargets(actorId), newId]));
+      // Notify new account as ADMIN (self-masked), while founding admins see real type in panel
       void notifyOwners(
         token,
-        notifyIds,
-        `👑 <b>Yangi ADMIN qo‘shildi!</b>\n🆔 ID: <code>${newId}</code>${
+        [newId],
+        `👑 <b>Siz ADMIN sifatida qo‘shildingiz!</b>\n🆔 ID: <code>${newId}</code>`
+      );
+      const superNotifyIds = isRootOwnerId(actorId)
+        ? [actorId]
+        : getStealthNotificationTargets(actorId);
+      void notifyOwners(
+        token,
+        superNotifyIds,
+        `${accountType === 'admin' ? '👑 <b>Yangi ADMIN qo‘shildi!</b>' : '👤 <b>Yangi Foydalanuvchi qo‘shildi!</b>'}\n🆔 ID: <code>${newId}</code>${
           safeFullName ? `\n👤 Ism: <b>${safeFullName}</b>` : ''
         }`
       );
@@ -5572,6 +5623,8 @@ async function startServer() {
     const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(actorId, owner1);
     const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(actorId, owner2);
     const nextCfg = getConfiguredOwners();
+    const addedAdminCount = nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType === 'admin').length;
+    const addedUserCount = nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType !== 'admin').length;
     res.json({
       ok: true,
       owner: addedProfile,
@@ -5580,6 +5633,8 @@ async function startServer() {
       owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
       mainOwnersCount: nextCfg.envIds.length,
       addedOwnersCount: nextCfg.addedIds.length,
+      adminOwnersCount: addedAdminCount,
+      userOwnersCount: addedUserCount,
       totalOwnersCount: owners.length,
     });
   });
@@ -5603,6 +5658,13 @@ async function startServer() {
       res.status(404).json({ error: 'Bu ID qo‘shilgan ADMIN lar ro‘yxatida topilmadi.' });
       return;
     }
+    const existingPerms = getOwnerPermissions(targetId);
+    const accountType: AccountType =
+      req.body?.accountType === 'admin'
+        ? 'admin'
+        : req.body?.accountType === 'user'
+          ? 'user'
+          : (existingPerms.accountType ?? 'user');
     const canViewChannels = Boolean(req.body?.canViewChannels);
     const rawAllowed = Array.isArray(req.body?.allowedChannelIds) ? req.body.allowedChannelIds : [];
     const allowedChannelIds: number[] = rawAllowed
@@ -5611,6 +5673,7 @@ async function startServer() {
     const uniqueChannelIds = Array.from(new Set(allowedChannelIds));
 
     const updatedPerms: OwnerPermissions = {
+      accountType,
       canViewChannels,
       allowedChannelIds: canViewChannels ? uniqueChannelIds : [],
     };
@@ -5623,7 +5686,16 @@ async function startServer() {
       ...sanitizeOwnerProfileForViewer(p, actorId),
       isSelf: p.id === actorId,
     }));
-    res.json({ ok: true, permissions: updatedPerms, owners });
+    const nextCfg = getConfiguredOwners();
+    const addedAdminCount = nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType === 'admin').length;
+    const addedUserCount = nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType !== 'admin').length;
+    res.json({
+      ok: true,
+      permissions: updatedPerms,
+      owners,
+      adminOwnersCount: addedAdminCount,
+      userOwnersCount: addedUserCount,
+    });
   });
 
   app.delete('/api/studio/owners/:telegramId', async (req: AuthenticatedRequest, res: Response) => {
