@@ -13,7 +13,6 @@ import { promisify } from 'util';
 import JSZip from 'jszip';
 
 const execFileAsync = promisify(execFile);
-import { build as viteBuild, createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import ffmpegStaticPath from 'ffmpeg-static';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
@@ -8437,6 +8436,7 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -8473,46 +8473,9 @@ async function startServer() {
       : null;
 
     if (!activeDistDir) {
-      const sourceRoot = candidateProjectRoots.find(
-        (root) =>
-          fs.existsSync(path.join(root, 'index.html')) &&
-          fs.existsSync(path.join(root, 'src'))
+      console.error(
+        `[NEXUS] Production build (dist/index.html) topilmadi. Tekshirilgan yo‘llar: ${candidateProjectRoots.join(', ')}`
       );
-      if (sourceRoot) {
-        try {
-          console.log(
-            `[NEXUS] Production build (dist/index.html) topilmadi — avtomatik build boshlandi (${sourceRoot})...`
-          );
-          const cfgFile = path.join(sourceRoot, 'vite.config.ts');
-          await viteBuild({
-            root: sourceRoot,
-            configFile: fs.existsSync(cfgFile) ? cfgFile : undefined,
-            mode: 'production',
-            build: {
-              outDir: path.join(sourceRoot, 'dist'),
-              emptyOutDir: true,
-            },
-          });
-          activeDistDir = findExistingDistDir();
-          if (activeDistDir) {
-            staticMiddleware = express.static(activeDistDir);
-            console.log(`[NEXUS] Avtomatik frontend build tayyor: ${activeDistDir}`);
-          } else {
-            console.error(
-              `[NEXUS] Vite build tugadi, lekin dist/index.html topilmadi. Tekshirilgan yo‘llar: ${candidateProjectRoots.join(', ')}`
-            );
-          }
-        } catch (err) {
-          console.error(
-            `[NEXUS] Avtomatik frontend build xatoligi (${sourceRoot}):`,
-            err instanceof Error ? err.message : String(err)
-          );
-        }
-      } else {
-        console.error(
-          `[NEXUS] Production build (dist/index.html) va manba (index.html + src) topilmadi. Tekshirilgan yo‘llar: ${candidateProjectRoots.join(', ')}`
-        );
-      }
     }
 
     const syncStaticDir = (): string | null => {
