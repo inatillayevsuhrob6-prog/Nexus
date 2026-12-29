@@ -408,6 +408,11 @@ export default function App() {
             dbSetupState={dbSetupState}
             hintDbLogin={hintDbLogin}
             onBackToShowcase={() => setShowLoginGate(false)}
+            onAccessApproved={(state) => {
+              setDbSetupState(state);
+              setTelegramDeniedError(null);
+              setShowLoginGate(true);
+            }}
             onAuthenticated={(token, user, savedLogin) => {
               try {
                 localStorage.setItem(SESSION_STORAGE_KEY, token);

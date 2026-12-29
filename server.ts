@@ -1763,6 +1763,89 @@ function consumeDbSetupToken(setupToken: string): number | null {
   return entry.telegramId;
 }
 
+interface PendingAccessRequest {
+  requestId: string;
+  telegramId: number;
+  fullName: string;
+  note: string;
+  codeHash: string;
+  attempts: number;
+  status: 'pending' | 'approved' | 'denied';
+  approvedRole?: 'admin' | 'user';
+  setupToken?: string;
+  expiresAt: number;
+  ownerMessages: Array<{ chatId: number; messageId: number }>;
+}
+
+const pendingAccessRequests = new Map<string, PendingAccessRequest>();
+
+async function finalizeAccessRequestMessages(
+  token: string,
+  item: PendingAccessRequest,
+  finalText: string
+): Promise<void> {
+  for (const ref of item.ownerMessages) {
+    try {
+      await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: ref.chatId,
+          message_id: ref.messageId,
+          text: finalText,
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: [] },
+        }),
+      });
+    } catch {
+      // Ignore Telegram edit failures
+    }
+  }
+}
+
+async function approvePendingAccessRequest(
+  token: string,
+  item: PendingAccessRequest,
+  role: 'admin' | 'user',
+  approverId: number
+): Promise<void> {
+  if (item.status !== 'pending') return;
+  const targetId = item.telegramId;
+  addedOwnerIds.add(targetId);
+  ownerPermissions.set(targetId, {
+    accountType: role,
+    canViewChannels: false,
+    allowedChannelIds: [],
+    addedBy: approverId,
+  });
+  ensureTenantDatabaseExists(targetId);
+  strangerNoticeSent.delete(targetId);
+  saveRuntimeChannels();
+  void syncSingleOwnerBotUi(token, targetId, botLanguage);
+
+  const setupToken = issueDbSetupToken(targetId);
+  item.status = 'approved';
+  item.approvedRole = role;
+  item.setupToken = setupToken;
+
+  const appUrl = getWebAppUrl();
+  const roleTitle = role === 'admin' ? 'ADMIN' : 'Foydalanuvchi';
+  await notifyOwners(
+    token,
+    [targetId],
+    `${role === 'admin' ? '👑' : '✅'} <b>Siz ${roleTitle} sifatida tizimga qo‘shildingiz!</b>\n\n🔐 Siz uchun alohida va himoyalangan shaxsiy baza ochildi.\nQuyidagi <b>«ILOVANI OCHISH»</b> tugmasini bosing va o‘z bazangizga <b>login</b> hamda <b>parol</b> o‘rnating — baza faqat sizniki bo‘ladi va boshqalarga ko‘rinmaydi.`,
+    {
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
+          [{ text: '🌐 Brauzerda ochish', url: appUrl }],
+        ],
+      },
+    }
+  );
+}
+
 function revokeOwnerSessionToken(token: string): void {
   const existing = ownerSessions.get(token);
   if (existing?.sessionId) {
@@ -4193,6 +4276,71 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 continue;
               }
 
+              if (
+                cbData.startsWith('acc_user:') ||
+                cbData.startsWith('acc_admin:') ||
+                cbData.startsWith('acc_deny:')
+              ) {
+                if (!isSuperAdminId(cb.from.id)) {
+                  await tgCall('answerCallbackQuery', {
+                    callback_query_id: cb.id,
+                    text: '⛔ Faqat asosiy 2 ta owner tasdiqlay oladi.',
+                    show_alert: true,
+                  });
+                  continue;
+                }
+                const isDeny = cbData.startsWith('acc_deny:');
+                const isAdminRole = cbData.startsWith('acc_admin:');
+                const reqId = cbData.slice(cbData.indexOf(':') + 1);
+                const reqItem = pendingAccessRequests.get(reqId);
+                if (!reqItem || reqItem.expiresAt <= Date.now()) {
+                  await tgCall('answerCallbackQuery', {
+                    callback_query_id: cb.id,
+                    text: '⏳ So‘rov topilmadi yoki muddati tugagan.',
+                    show_alert: true,
+                  });
+                  continue;
+                }
+                if (reqItem.status !== 'pending') {
+                  await tgCall('answerCallbackQuery', {
+                    callback_query_id: cb.id,
+                    text:
+                      reqItem.status === 'approved'
+                        ? '✅ Allaqachon tasdiqlangan.'
+                        : '🛑 Allaqachon rad etilgan.',
+                  });
+                  continue;
+                }
+                const safeName = reqItem.fullName
+                  ? reqItem.fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                  : '';
+                if (isDeny) {
+                  reqItem.status = 'denied';
+                  await tgCall('answerCallbackQuery', {
+                    callback_query_id: cb.id,
+                    text: '🛑 So‘rov rad etildi.',
+                  });
+                  await finalizeAccessRequestMessages(
+                    token,
+                    reqItem,
+                    `🛑 <b>Qo‘shilish so‘rovi rad etildi.</b>\n🆔 ID: <code>${reqItem.telegramId}</code>${safeName ? `\n👤 Ism: <b>${safeName}</b>` : ''}`
+                  );
+                } else {
+                  const chosenRole: 'admin' | 'user' = isAdminRole ? 'admin' : 'user';
+                  await approvePendingAccessRequest(token, reqItem, chosenRole, cb.from.id);
+                  await tgCall('answerCallbackQuery', {
+                    callback_query_id: cb.id,
+                    text: `✅ ${chosenRole === 'admin' ? 'ADMIN' : 'Foydalanuvchi'} qilib qo‘shildi!`,
+                  });
+                  await finalizeAccessRequestMessages(
+                    token,
+                    reqItem,
+                    `✅ <b>${chosenRole === 'admin' ? 'ADMIN' : 'Foydalanuvchi'} sifatida qo‘shildi!</b>\n🆔 ID: <code>${reqItem.telegramId}</code>${safeName ? `\n👤 Ism: <b>${safeName}</b>` : ''}`
+                  );
+                }
+                continue;
+              }
+
               await tgCall('answerCallbackQuery', { callback_query_id: cb.id });
 
               if (cbData.startsWith('lang:')) {
@@ -4462,21 +4610,26 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               const rawCmd = (msg.text || '').trim().toLowerCase();
               if (rawCmd.startsWith('/start') || !strangerNoticeSent.has(userId)) {
                 strangerNoticeSent.add(userId);
+                const appUrl = getWebAppUrl();
                 await tgCall('sendMessage', {
                   chat_id: msg.chat.id,
                   text:
-                    '⛔ <b>Kirish huquqiga ega emassiz!</b>\n' +
-                    'NEXUS AI MANAGER sayti va boti faqat tasdiqlangan ADMIN lar uchun ishlaydi.\n\n' +
+                    '🤖 <b>NEXUS AI MANAGER</b> — Telegram kanallaringizni AI yordamida avtomatik boshqarish, post/rasm yaratish, statistika va shaxsiy himoyalangan baza tizimi.\n\n' +
+                    '⛔ <b>Siz hali admin / foydalanuvchi emassiz!</b>\n' +
                     `🆔 Sizning Telegram ID: <code>${userId}</code>\n\n` +
-                    '💳 <b>Admin huquqi narxi:</b> 100 000 so‘m\n' +
-                    '📞 <b>To‘lov va admin bo‘lish uchun qo‘ng‘iroq qiling:</b> +998 91 070 73 38\n\n' +
-                    '📦 <b>100 000 so‘m ichiga nimalar kiradi:</b>\n' +
-                    '• AI Suhbatdosh (o‘zbek, rus, ingliz tillarida shaxsiy yordamchi)\n' +
-                    '• Telegram kanalingiz uchun AI post va mavzuga mos rasmlar yaratish\n' +
-                    '• Kanalga avtomatik rejalashtirish va bir tugmada joylash\n' +
-                    '• Har kuni soat 07:00 da kanal statistikasi, PNG grafik va hisobot\n' +
-                    '• Sayt va Telegram Mini Ilovaga to‘liq ADMIN kirish huquqi',
+                    '💳 <b>Qo‘shilish tartibi:</b>\n' +
+                    '1. To‘lov qiling: <b>+998 91 070 73 38</b> (100 000 so‘m)\n' +
+                    '2. Yuqoridagi Telegram ID ingizni <b>@inatillayev_070</b> ga yuboring — sizni qo‘shamiz!\n' +
+                    '3. Yoki quyidagi <b>«ILOVANI OCHISH»</b> tugmasini bosib, saytda ID ingizni kiriting va so‘rov yuboring.',
                   parse_mode: 'HTML',
+                  disable_web_page_preview: true,
+                  reply_markup: {
+                    inline_keyboard: [
+                      [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
+                      [{ text: '🌐 Saytni ochish', url: appUrl }],
+                      [{ text: '📩 @inatillayev_070 ga yozish', url: 'https://t.me/inatillayev_070' }],
+                    ],
+                  },
                 });
               }
               continue;
@@ -5475,6 +5628,22 @@ async function startServer() {
       message: 'Baza sozlash urinishlari ko‘payib ketdi. Birozdan so‘ng qayta urinib ko‘ring.',
     })
   );
+  app.use(
+    '/api/auth/request-access',
+    createRateLimiter({
+      windowMs: 10 * 60_000,
+      max: 6,
+      message: 'So‘rovlar soni oshib ketdi. Birozdan so‘ng qayta urinib ko‘ring.',
+    })
+  );
+  app.use(
+    '/api/auth/verify-access-code',
+    createRateLimiter({
+      windowMs: 10 * 60_000,
+      max: 10,
+      message: 'Kod tekshirish urinishlari oshib ketdi. Biroz kuting.',
+    })
+  );
 
   app.use(express.json({ limit: '35mb' }));
 
@@ -5847,6 +6016,184 @@ async function startServer() {
     const session = issueOwnerSession(telegramId);
     const currentUser = await resolveTelegramOwnerProfile(telegramId);
     res.json({ ok: true, token: session.token, currentUser });
+  });
+
+  app.post('/api/auth/request-access', async (req: Request, res: Response) => {
+    const telegramId = Number(req.body?.telegramId);
+    const fullName = String(req.body?.fullName ?? '').trim().slice(0, 80);
+    const note = String(req.body?.note ?? '').trim().slice(0, 200);
+    if (!Number.isInteger(telegramId) || telegramId <= 0) {
+      res.status(400).json({ error: 'To‘g‘ri raqamli Telegram ID kiriting (masalan: 123456789).' });
+      return;
+    }
+    const { allowed, envIds } = getConfiguredOwners();
+    if (allowed.has(telegramId)) {
+      res.status(409).json({
+        alreadyRegistered: true,
+        error: 'Bu Telegram ID allaqachon tizimga qo‘shilgan! «Telegram ID» yoki «Bazaga kirish» orqali kiring.',
+      });
+      return;
+    }
+    const botToken = getBotToken();
+    const superIds = envIds.filter((id) => id > 0);
+    if (!botToken || superIds.length === 0) {
+      res.status(503).json({
+        error: 'So‘rov yuborish vaqtincha mavjud emas. ID ingizni @inatillayev_070 ga yuboring.',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    for (const [key, item] of pendingAccessRequests.entries()) {
+      if (item.expiresAt <= now || (item.telegramId === telegramId && item.status === 'pending')) {
+        pendingAccessRequests.delete(key);
+      }
+    }
+
+    const requestId = crypto.randomBytes(12).toString('hex');
+    const code = String(crypto.randomInt(100000, 1000000));
+    const item: PendingAccessRequest = {
+      requestId,
+      telegramId,
+      fullName,
+      note,
+      codeHash: hashOtpCode(code),
+      attempts: 0,
+      status: 'pending',
+      expiresAt: now + 15 * 60_000,
+      ownerMessages: [],
+    };
+    pendingAccessRequests.set(requestId, item);
+
+    const safeName = fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const safeNote = note.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const msgText =
+      `🆕 <b>Yangi qo‘shilish so‘rovi!</b>\n\n` +
+      `🆔 Telegram ID: <code>${telegramId}</code>\n` +
+      (safeName ? `👤 Ism: <b>${safeName}</b>\n` : '') +
+      (safeNote ? `📝 Izoh: ${safeNote}\n` : '') +
+      `🔐 Tasdiqlash kodi: <code>${code}</code>\n\n` +
+      `💳 To‘lovni tekshiring (<b>+998 91 070 73 38</b>) va quyidagi tugmalardan birini bosing:`;
+
+    let delivered = 0;
+    for (const ownerId of superIds) {
+      try {
+        const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: ownerId,
+            text: msgText,
+            parse_mode: 'HTML',
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  { text: '✅ Foydalanuvchi qilib qo‘shish', callback_data: `acc_user:${requestId}` },
+                ],
+                [
+                  { text: '👑 Admin qilib qo‘shish', callback_data: `acc_admin:${requestId}` },
+                  { text: '❌ Rad etish', callback_data: `acc_deny:${requestId}` },
+                ],
+              ],
+            },
+          }),
+        });
+        const data = (await resp.json()) as { ok?: boolean; result?: { message_id?: number } };
+        if (data.ok) {
+          delivered += 1;
+          if (data.result?.message_id) {
+            item.ownerMessages.push({ chatId: ownerId, messageId: data.result.message_id });
+          }
+        }
+      } catch {
+        // Continue to second owner
+      }
+    }
+
+    if (delivered === 0) {
+      pendingAccessRequests.delete(requestId);
+      res.status(503).json({
+        error: 'Egalarga xabar yetkazib bo‘lmadi. Iltimos, ID ingizni @inatillayev_070 ga yuboring.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      requestId,
+      message:
+        'So‘rovingiz va 6 xonali kod tizimning 2 ta asosiy egasiga yuborildi. Tasdiqlashlarini kuting yoki @inatillayev_070 ga murojaat qiling.',
+    });
+  });
+
+  app.get('/api/auth/poll-access', (req: Request, res: Response) => {
+    const requestId = String(req.query.requestId ?? '').trim();
+    const item = pendingAccessRequests.get(requestId);
+    if (!item || item.expiresAt <= Date.now()) {
+      res.json({ status: 'expired' });
+      return;
+    }
+    if (item.status === 'approved' && item.setupToken) {
+      res.json({
+        status: 'approved',
+        role: item.approvedRole ?? 'user',
+        setupToken: item.setupToken,
+        telegramId: item.telegramId,
+        userName: item.fullName || null,
+      });
+      return;
+    }
+    res.json({ status: item.status });
+  });
+
+  app.post('/api/auth/verify-access-code', async (req: Request, res: Response) => {
+    const requestId = String(req.body?.requestId ?? '').trim();
+    const code = String(req.body?.code ?? '').trim();
+    const item = pendingAccessRequests.get(requestId);
+    if (!item || item.expiresAt <= Date.now() || item.status === 'denied') {
+      res.status(400).json({ error: 'So‘rov topilmadi, rad etilgan yoki muddati tugagan.' });
+      return;
+    }
+    if (item.status === 'approved' && item.setupToken) {
+      res.json({
+        ok: true,
+        setupToken: item.setupToken,
+        telegramId: item.telegramId,
+        userName: item.fullName || null,
+      });
+      return;
+    }
+    item.attempts += 1;
+    if (item.attempts > 5) {
+      item.status = 'denied';
+      res.status(429).json({ error: 'Noto‘g‘ri kodlar soni oshib ketdi. Qaytadan so‘rov yuboring.' });
+      return;
+    }
+    const expectedBuf = Buffer.from(item.codeHash, 'hex');
+    const actualBuf = Buffer.from(hashOtpCode(code), 'hex');
+    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      res.status(401).json({ error: 'Tasdiqlash kodi noto‘g‘ri.' });
+      return;
+    }
+    const token = getBotToken();
+    const { owner1 } = getConfiguredOwners();
+    if (token) {
+      await approvePendingAccessRequest(token, item, 'user', owner1 || 0);
+      const safeName = item.fullName
+        ? item.fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        : '';
+      await finalizeAccessRequestMessages(
+        token,
+        item,
+        `✅ <b>Kod bilan tasdiqlandi va Foydalanuvchi sifatida qo‘shildi!</b>\n🆔 ID: <code>${item.telegramId}</code>${safeName ? `\n👤 Ism: <b>${safeName}</b>` : ''}`
+      );
+    }
+    res.json({
+      ok: true,
+      setupToken: item.setupToken,
+      telegramId: item.telegramId,
+      userName: item.fullName || null,
+    });
   });
 
   app.post('/api/auth/db-setup', async (req: Request, res: Response) => {
