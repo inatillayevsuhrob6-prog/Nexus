@@ -146,6 +146,13 @@ export const DatabaseVaultView: React.FC<DatabaseVaultViewProps> = ({
       setSummary(data);
       setLoginInput(data.dbLogin ?? '');
       setNotesInput(data.notes ?? '');
+      if (data.dbLogin) {
+        try {
+          localStorage.setItem('nexus_last_db_login', data.dbLogin);
+        } catch {
+          // Ignore storage errors
+        }
+      }
       setPasswordInput('');
       setConfirmPasswordInput('');
       setFeedback({

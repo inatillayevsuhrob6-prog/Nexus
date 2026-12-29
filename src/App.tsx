@@ -61,6 +61,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [showLoginGate, setShowLoginGate] = useState<boolean>(false);
   const [loginMode, setLoginMode] = useState<'telegram' | 'db'>('telegram');
+  const [dbSetupState, setDbSetupState] = useState<{
+    setupToken: string;
+    telegramId?: number;
+    userName?: string | null;
+  } | null>(null);
+  const [hintDbLogin, setHintDbLogin] = useState<string | null>(null);
   const [requestedFile, setRequestedFile] = useState<string>('app/main.py');
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -108,6 +114,7 @@ export default function App() {
     const tokenToRevoke = authToken;
     setAuthToken(null);
     setAuthUser(null);
+    setDbSetupState(null);
     setShowLoginGate(false);
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -278,6 +285,12 @@ export default function App() {
             token?: string;
             currentUser?: AuthOwnerProfile;
             requiresOwnerCode?: boolean;
+            requiresDbSetup?: boolean;
+            setupToken?: string;
+            telegramId?: number;
+            userName?: string | null;
+            requiresDbLogin?: boolean;
+            hintLogin?: string | null;
             error?: string;
           };
           if (!active) return;
@@ -289,9 +302,23 @@ export default function App() {
             }
             setAuthToken(waData.token);
             setAuthUser(waData.currentUser);
+            setDbSetupState(null);
             setTelegramDeniedError(null);
+          } else if (waRes.ok && waData.requiresDbSetup && waData.setupToken) {
+            setDbSetupState({
+              setupToken: waData.setupToken,
+              telegramId: waData.telegramId,
+              userName: waData.userName ?? null,
+            });
+            setTelegramDeniedError(null);
+            setShowLoginGate(true);
+          } else if (waRes.ok && waData.requiresDbLogin) {
+            setDbSetupState(null);
+            setHintDbLogin(waData.hintLogin ?? null);
+            setLoginMode('db');
+            setTelegramDeniedError(null);
+            setShowLoginGate(true);
           } else if (waRes.status === 403 && waData.requiresOwnerCode) {
-            // Regular user needs owner-approved OTP instead of automatic Mini App sign-in
             setTelegramDeniedError(null);
             setShowLoginGate(true);
           } else if (waRes.status === 403 || waRes.status === 401) {
@@ -356,15 +383,22 @@ export default function App() {
             botUsername={botUsername}
             telegramDeniedError={telegramDeniedError}
             initialMode={loginMode}
+            dbSetupState={dbSetupState}
+            hintDbLogin={hintDbLogin}
             onBackToShowcase={() => setShowLoginGate(false)}
-            onAuthenticated={(token, user) => {
+            onAuthenticated={(token, user, savedLogin) => {
               try {
                 localStorage.setItem(SESSION_STORAGE_KEY, token);
+                if (savedLogin) {
+                  localStorage.setItem('nexus_last_db_login', savedLogin);
+                }
               } catch {
                 // Ignore storage errors
               }
               setAuthToken(token);
               setAuthUser(user);
+              setDbSetupState(null);
+              setHintDbLogin(savedLogin ?? null);
               setShowLoginGate(false);
               setActiveTab('home');
               setTelegramDeniedError(null);

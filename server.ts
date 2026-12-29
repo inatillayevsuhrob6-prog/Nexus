@@ -1692,6 +1692,33 @@ function issueOwnerSession(telegramId: number): OwnerSession {
   return session;
 }
 
+const pendingDbSetupTokens = new Map<string, { telegramId: number; expiresAt: number }>();
+
+function issueDbSetupToken(telegramId: number): string {
+  const now = Date.now();
+  for (const [key, entry] of pendingDbSetupTokens.entries()) {
+    if (entry.expiresAt <= now || entry.telegramId === telegramId) {
+      pendingDbSetupTokens.delete(key);
+    }
+  }
+  const setupToken = crypto.randomBytes(24).toString('hex');
+  pendingDbSetupTokens.set(setupToken, {
+    telegramId,
+    expiresAt: now + 15 * 60_000,
+  });
+  return setupToken;
+}
+
+function consumeDbSetupToken(setupToken: string): number | null {
+  const entry = pendingDbSetupTokens.get(setupToken);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    pendingDbSetupTokens.delete(setupToken);
+    return null;
+  }
+  return entry.telegramId;
+}
+
 function revokeOwnerSessionToken(token: string): void {
   const existing = ownerSessions.get(token);
   if (existing?.sessionId) {
@@ -5396,6 +5423,14 @@ async function startServer() {
       message: 'Login/parol urinishlari juda ko‘payib ketdi. Birozdan so‘ng qayta urinib ko‘ring.',
     })
   );
+  app.use(
+    '/api/auth/db-setup',
+    createRateLimiter({
+      windowMs: 10 * 60_000,
+      max: 10,
+      message: 'Baza sozlash urinishlari ko‘payib ketdi. Birozdan so‘ng qayta urinib ko‘ring.',
+    })
+  );
 
   app.use(express.json({ limit: '35mb' }));
 
@@ -5468,11 +5503,30 @@ async function startServer() {
       });
       return;
     }
-    // Regular users (accountType === 'user') MUST pass owner-approved OTP verification instead of Mini App auto-login
-    if (!isPanelAdminId(verified.user.id)) {
-      res.status(403).json({
-        requiresOwnerCode: true,
-        error: 'Kirish uchun 6 xonali tasdiqlash kodi kerak. Quyida Telegram ID kiriting.',
+    // Founding super-admins keep instant Telegram Mini App sign-in.
+    // Every other account (added ADMIN or Foydalanuvchi) must set up their own isolated DB login/password first,
+    // and once configured, sign in via their personal DB login & password!
+    if (!isSuperAdminId(verified.user.id)) {
+      const dbRec = ensureTenantDatabaseExists(verified.user.id);
+      if (!dbRec.dbLogin || !dbRec.dbPasswordHash) {
+        const setupToken = issueDbSetupToken(verified.user.id);
+        const userName = [verified.user.first_name, verified.user.last_name]
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        res.json({
+          ok: false,
+          requiresDbSetup: true,
+          setupToken,
+          telegramId: verified.user.id,
+          userName: userName || verified.user.username || null,
+        });
+        return;
+      }
+      res.json({
+        ok: false,
+        requiresDbLogin: true,
+        hintLogin: dbRec.dbLogin,
       });
       return;
     }
@@ -5751,6 +5805,83 @@ async function startServer() {
     res.json({ ok: true, token: session.token, currentUser });
   });
 
+  app.post('/api/auth/db-setup', async (req: Request, res: Response) => {
+    const setupToken = String(req.body?.setupToken ?? '').trim();
+    const login = String(req.body?.login ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    if (!setupToken) {
+      res.status(401).json({ error: 'Sozlash sessiyasi topilmadi. Ilovani Telegramdan qayta oching.' });
+      return;
+    }
+    const targetId = consumeDbSetupToken(setupToken);
+    if (!targetId) {
+      res.status(401).json({ error: 'Sozlash vaqti tugagan. Ilovani Telegramdan qayta oching.' });
+      return;
+    }
+    const { allowed } = getConfiguredOwners();
+    if (!allowed.has(targetId)) {
+      pendingDbSetupTokens.delete(setupToken);
+      res.status(403).json({ error: 'Bu hisobga kirish ruxsati berilmagan.' });
+      return;
+    }
+    const existing = ensureTenantDatabaseExists(targetId);
+    if (existing.dbLogin && existing.dbPasswordHash) {
+      pendingDbSetupTokens.delete(setupToken);
+      res.status(409).json({
+        error: 'Bu bazaga allaqachon login va parol o‘rnatilgan. «Bazaga kirish» orqali kiring.',
+      });
+      return;
+    }
+    if (!/^[a-z0-9._-]{3,32}$/.test(login)) {
+      res.status(400).json({
+        error: 'Login 3–32 ta belgi bo‘lsin (faqat lotin harflari, raqam, nuqta, _ yoki -).',
+      });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Parol kamida 6 ta belgidan iborat bo‘lsin.' });
+      return;
+    }
+    const conflict = findTenantByDbLogin(login);
+    if (conflict && conflict.ownerId !== targetId) {
+      res.status(409).json({ error: 'Bu login band. Boshqa login tanlang.' });
+      return;
+    }
+
+    const updated: TenantDatabaseRecord = {
+      ...existing,
+      dbLogin: login,
+      dbPasswordHash: hashDbPassword(password),
+    };
+    saveTenantDatabase(updated);
+    pendingDbSetupTokens.delete(setupToken);
+
+    const botToken = getBotToken();
+    if (botToken) {
+      const appUrl = getWebAppUrl();
+      const safeLogin = login.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      void notifyOwners(
+        botToken,
+        [targetId],
+        `✅ <b>Shaxsiy bazangiz muvaffaqiyatli yaratildi!</b>\n\n👤 Login: <code>${safeLogin}</code>\n🔒 Parolingiz xavfsiz shifrlangan holda saqlandi.\n\nBu baza endi faqat sizniki va boshqalarga ko‘rinmaydi. Chiqib ketsangiz ham bosh sahifadagi <b>«Bazaga kirish»</b> tugmasi orqali shu login va parol bilan kirishingiz mumkin.`,
+        {
+          disable_web_page_preview: true,
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
+              [{ text: '🌐 Brauzerda ochish', url: appUrl }],
+            ],
+          },
+        }
+      );
+    }
+
+    const session = issueOwnerSession(targetId);
+    const resolved = await resolveTelegramOwnerProfile(targetId);
+    const currentUser = sanitizeOwnerProfileForViewer(resolved, targetId);
+    res.json({ ok: true, token: session.token, currentUser, savedLogin: login });
+  });
+
   app.post('/api/auth/db-login', async (req: Request, res: Response) => {
     const login = String(req.body?.login ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
@@ -5775,7 +5906,7 @@ async function startServer() {
     const session = issueOwnerSession(record.ownerId);
     const resolved = await resolveTelegramOwnerProfile(record.ownerId);
     const currentUser = sanitizeOwnerProfileForViewer(resolved, record.ownerId);
-    res.json({ ok: true, token: session.token, currentUser });
+    res.json({ ok: true, token: session.token, currentUser, savedLogin: record.dbLogin });
   });
 
   app.post('/api/auth/logout', (req: Request, res: Response) => {
@@ -5964,13 +6095,31 @@ async function startServer() {
       const safeFullName = addedProfile.fullName
         ? addedProfile.fullName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         : '';
-      // Only notify the newly added account directly when added as ADMIN.
-      // Regular 'user' accounts stay silent on Telegram until promoted to ADMIN by founding owners!
+      const appUrl = getWebAppUrl();
+      const welcomeButtons = {
+        disable_web_page_preview: true,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
+            [{ text: '🌐 Brauzerda ochish', url: appUrl }],
+          ],
+        },
+      };
+      // Send a single welcome notification inviting the added account to open the app
+      // and set up their own isolated database login & password.
       if (accountType === 'admin') {
         void notifyOwners(
           token,
           [newId],
-          `👑 <b>Siz ADMIN sifatida qo‘shildingiz!</b>\n🆔 ID: <code>${newId}</code>`
+          `👑 <b>Siz ADMIN sifatida qo‘shildingiz!</b>\n🆔 ID: <code>${newId}</code>\n\n🔐 O‘z shaxsiy bazangizga <b>login</b> va <b>parol</b> o‘rnatish uchun quyidagi <b>«ILOVANI OCHISH»</b> tugmasini bosing. Baza faqat sizniki bo‘ladi va boshqalarga ko‘rinmaydi.`,
+          welcomeButtons
+        );
+      } else {
+        void notifyOwners(
+          token,
+          [newId],
+          `✅ <b>Siz tizimga qo‘shildingiz!</b>\n\n🔐 Siz uchun alohida va himoyalangan shaxsiy baza ochildi.\nQuyidagi <b>«ILOVANI OCHISH»</b> tugmasini bosing va o‘z bazangizga <b>login</b> hamda <b>parol</b> o‘rnating — shundan keyin bu baza faqat sizniki bo‘ladi va boshqalarga ko‘rinmaydi.`,
+          welcomeButtons
         );
       }
       const superNotifyIds = envIds.filter((id) => id > 0);

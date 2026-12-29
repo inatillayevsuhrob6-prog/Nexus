@@ -53,8 +53,14 @@ interface LockScreenProps {
   botUsername: string | null;
   telegramDeniedError: string | null;
   initialMode?: 'telegram' | 'db';
+  dbSetupState?: {
+    setupToken: string;
+    telegramId?: number;
+    userName?: string | null;
+  } | null;
+  hintDbLogin?: string | null;
   onBackToShowcase?: () => void;
-  onAuthenticated: (token: string, user: AuthOwnerProfile) => void;
+  onAuthenticated: (token: string, user: AuthOwnerProfile, savedLogin?: string | null) => void;
 }
 
 async function parseJsonSafe<T>(res: Response): Promise<T> {
@@ -83,6 +89,8 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   botUsername,
   telegramDeniedError,
   initialMode = 'telegram',
+  dbSetupState = null,
+  hintDbLogin = null,
   onBackToShowcase,
   onAuthenticated,
 }) => {
@@ -94,11 +102,26 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     ? loginCfg.imageDataUrl
     : null;
 
-  const [showOwnerLogin, setShowOwnerLogin] = useState<boolean>(initialMode === 'db');
+  const LAST_DB_LOGIN_KEY = 'nexus_last_db_login';
+  const [showOwnerLogin, setShowOwnerLogin] = useState<boolean>(
+    initialMode === 'db' || Boolean(dbSetupState)
+  );
   const [authMode, setAuthMode] = useState<'telegram' | 'db'>(initialMode);
-  const [dbLoginInput, setDbLoginInput] = useState<string>('');
+  const [dbLoginInput, setDbLoginInput] = useState<string>(() => {
+    if (hintDbLogin) return hintDbLogin;
+    try {
+      return localStorage.getItem(LAST_DB_LOGIN_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [dbPasswordInput, setDbPasswordInput] = useState<string>('');
   const [showDbPassword, setShowDbPassword] = useState<boolean>(false);
+  const [rememberLogin, setRememberLogin] = useState<boolean>(true);
+  const [setupLoginInput, setSetupLoginInput] = useState<string>('');
+  const [setupPasswordInput, setSetupPasswordInput] = useState<string>('');
+  const [setupConfirmInput, setSetupConfirmInput] = useState<string>('');
+  const [showSetupPassword, setShowSetupPassword] = useState<boolean>(false);
   const [telegramIdInput, setTelegramIdInput] = useState<string>('');
   const [requestId, setRequestId] = useState<string | null>(null);
   const [deliveryMode, setDeliveryMode] = useState<'self' | 'owner_approval'>('self');
@@ -110,13 +133,24 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
+    if (dbSetupState) {
+      setShowOwnerLogin(true);
+      setError(null);
+      return;
+    }
     if (initialMode === 'db') {
       setShowOwnerLogin(true);
       setAuthMode('db');
     } else {
       setAuthMode('telegram');
     }
-  }, [initialMode]);
+  }, [initialMode, dbSetupState]);
+
+  useEffect(() => {
+    if (hintDbLogin) {
+      setDbLoginInput(hintDbLogin);
+    }
+  }, [hintDbLogin]);
 
   useEffect(() => {
     setImageBroken(false);
@@ -279,14 +313,82 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         ok?: boolean;
         token?: string;
         currentUser?: AuthOwnerProfile;
+        savedLogin?: string;
         error?: string;
       }>(res);
       if (!res.ok || !data.token || !data.currentUser) {
         throw new Error(data.error || 'Login yoki parol noto‘g‘ri.');
       }
-      onAuthenticated(data.token, data.currentUser);
+      try {
+        if (rememberLogin) {
+          localStorage.setItem(LAST_DB_LOGIN_KEY, data.savedLogin || login);
+        } else {
+          localStorage.removeItem(LAST_DB_LOGIN_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      onAuthenticated(data.token, data.currentUser, data.savedLogin || login);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login yoki parol noto‘g‘ri.');
+      setDenyAnimKey((k) => k + 1);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDbSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dbSetupState?.setupToken) {
+      setError('Sozlash sessiyasi topilmadi. Ilovani Telegramdan qayta oching.');
+      return;
+    }
+    const login = setupLoginInput.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,32}$/.test(login)) {
+      setError('Login 3–32 ta belgi bo‘lsin (faqat lotin harflari, raqam, nuqta, _ yoki -).');
+      setDenyAnimKey((k) => k + 1);
+      return;
+    }
+    if (setupPasswordInput.length < 6) {
+      setError('Parol kamida 6 ta belgidan iborat bo‘lsin.');
+      setDenyAnimKey((k) => k + 1);
+      return;
+    }
+    if (setupPasswordInput !== setupConfirmInput) {
+      setError('Parollar bir-biriga mos kelmadi.');
+      setDenyAnimKey((k) => k + 1);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/auth/db-setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setupToken: dbSetupState.setupToken,
+          login,
+          password: setupPasswordInput,
+        }),
+      });
+      const data = await parseJsonSafe<{
+        ok?: boolean;
+        token?: string;
+        currentUser?: AuthOwnerProfile;
+        savedLogin?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.token || !data.currentUser) {
+        throw new Error(data.error || 'Bazani sozlab bo‘lmadi.');
+      }
+      try {
+        localStorage.setItem(LAST_DB_LOGIN_KEY, data.savedLogin || login);
+      } catch {
+        // Ignore storage errors
+      }
+      onAuthenticated(data.token, data.currentUser, data.savedLogin || login);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bazani sozlab bo‘lmadi.');
       setDenyAnimKey((k) => k + 1);
     } finally {
       setLoading(false);
@@ -302,7 +404,11 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     });
   };
 
-  const isHardDeniedView = !checking && !bootstrapRequired && (Boolean(telegramDeniedError) || !showOwnerLogin);
+  const isHardDeniedView =
+    !checking &&
+    !bootstrapRequired &&
+    !dbSetupState &&
+    (Boolean(telegramDeniedError) || !showOwnerLogin);
   const showCustomImage = Boolean(customImage && !imageBroken);
 
   // Use admin-edited texts (with Uzbek screenshot defaults) while keeping multi-language fallback
@@ -566,24 +672,36 @@ export const LockScreen: React.FC<LockScreenProps> = ({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3 min-w-0">
-                <div className="relative w-11 h-11 rounded-xl bg-gradient-to-br from-rose-500 to-rose-700 text-white flex items-center justify-center shrink-0 overflow-hidden shadow-md shadow-rose-600/25">
+                <div
+                  className={`relative w-11 h-11 rounded-xl text-white flex items-center justify-center shrink-0 overflow-hidden shadow-md ${
+                    dbSetupState
+                      ? 'bg-gradient-to-br from-emerald-500 to-emerald-700 shadow-emerald-600/25'
+                      : 'bg-gradient-to-br from-rose-500 to-rose-700 shadow-rose-600/25'
+                  }`}
+                >
                   <span
                     aria-hidden="true"
                     className="nexus-red-scan absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-transparent via-white/35 to-transparent pointer-events-none"
                   />
-                  <Lock className="w-5 h-5 relative z-10" />
+                  {dbSetupState ? (
+                    <Database className="w-5 h-5 relative z-10" />
+                  ) : (
+                    <Lock className="w-5 h-5 relative z-10" />
+                  )}
                 </div>
                 <div className="min-w-0">
                   <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                    {t.title}
+                    {dbSetupState ? 'Shaxsiy bazangizni sozlash' : t.title}
                   </h1>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                    {t.subtitle}
+                    {dbSetupState
+                      ? `${dbSetupState.userName ? `${dbSetupState.userName}, o` : 'O'}‘z bazangiz uchun login va parol o‘rnating. Bu baza faqat sizniki bo‘ladi.`
+                      : t.subtitle}
                   </p>
                 </div>
               </div>
 
-              {!bootstrapRequired && (
+              {!bootstrapRequired && !dbSetupState && (
                 <button
                   type="button"
                   onClick={() => {
@@ -600,7 +718,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               )}
             </div>
 
-            {!bootstrapRequired && !requestId && (
+            {!bootstrapRequired && !dbSetupState && !requestId && (
               <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700/80">
                 <button
                   type="button"
@@ -635,7 +753,96 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               </div>
             )}
 
-            {bootstrapRequired ? (
+            {dbSetupState ? (
+              <form onSubmit={handleDbSetup} className="space-y-3.5">
+                <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 space-y-1">
+                  <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                    Bir martalik xavfsiz sozlash
+                  </p>
+                  <p className="text-[11px] text-emerald-800 dark:text-emerald-300 leading-relaxed">
+                    O‘zingizga qulay login va parol yarating. Keyin saytdan chiqib ketsangiz ham «Bazaga kirish» orqali shu ma’lumotlar bilan kirasiz.
+                  </p>
+                </div>
+                <div>
+                  <label
+                    htmlFor="setup-db-login"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Yangi baza logini
+                  </label>
+                  <input
+                    id="setup-db-login"
+                    type="text"
+                    autoComplete="username"
+                    value={setupLoginInput}
+                    onChange={(e) => setSetupLoginInput(e.target.value)}
+                    placeholder="Masalan: ismingiz_01"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    3–32 ta belgi: lotin harflari, raqam, nuqta, _ yoki -.
+                  </p>
+                </div>
+                <div>
+                  <label
+                    htmlFor="setup-db-password"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Yangi parol
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="setup-db-password"
+                      type={showSetupPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={setupPasswordInput}
+                      onChange={(e) => setSetupPasswordInput(e.target.value)}
+                      placeholder="Kamida 6 ta belgi"
+                      className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSetupPassword((p) => !p)}
+                      aria-label={showSetupPassword ? 'Parolni yashirish' : 'Parolni ko‘rsatish'}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      {showSetupPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label
+                    htmlFor="setup-db-confirm"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Parolni takrorlang
+                  </label>
+                  <input
+                    id="setup-db-confirm"
+                    type={showSetupPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={setupConfirmInput}
+                    onChange={(e) => setSetupConfirmInput(e.target.value)}
+                    placeholder="Parolni qayta kiriting"
+                    className="w-full px-3.5 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+                {error && (
+                  <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                    <span>{error}</span>
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="nexus-btn-press w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg transition-colors"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{loading ? 'Saqlanmoqda...' : 'Bazamni yaratish va kirish'}</span>
+                </button>
+              </form>
+            ) : bootstrapRequired ? (
               <form onSubmit={handleBootstrap} className="space-y-3.5">
                 <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 space-y-1">
                   <p className="text-xs font-semibold text-blue-900 dark:text-blue-200">{t.bootstrapTitle}</p>
@@ -714,6 +921,16 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                     </button>
                   </div>
                 </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rememberLogin}
+                    onChange={(e) => setRememberLogin(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-blue-600 focus:ring-blue-500/40"
+                  />
+                  <span>Loginimni eslab qolish (30 kun tizimda qolish)</span>
+                </label>
 
                 {error && (
                   <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
