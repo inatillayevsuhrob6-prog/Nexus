@@ -8459,9 +8459,11 @@ async function startServer() {
     );
     const findExistingDistDir = (): string | null => {
       for (const root of candidateProjectRoots) {
-        const candidate = path.join(root, 'dist');
-        if (fs.existsSync(path.join(candidate, 'index.html'))) {
-          return candidate;
+        for (const folder of ['dist', 'web_dist']) {
+          const candidate = path.join(root, folder);
+          if (fs.existsSync(path.join(candidate, 'index.html'))) {
+            return candidate;
+          }
         }
       }
       return null;
