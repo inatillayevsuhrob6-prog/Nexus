@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Code2,
-  Download,
   Home,
   Layers,
   Lock,
@@ -77,7 +76,6 @@ export default function App() {
   const [hasBotToken, setHasBotToken] = useState<boolean>(false);
   const [botUsername, setBotUsername] = useState<string | null>(null);
   const [telegramDeniedError, setTelegramDeniedError] = useState<string | null>(null);
-  const [downloadingZip, setDownloadingZip] = useState<boolean>(false);
   const [ownerModalOpen, setOwnerModalOpen] = useState<boolean>(false);
   const [ownersVersion, setOwnersVersion] = useState<number>(0);
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
@@ -442,31 +440,11 @@ export default function App() {
     );
   }
 
-  const handleDownloadZip = async () => {
-    if (downloadingZip) return;
-    setDownloadingZip(true);
-    try {
-      const res = await fetch('/api/project/download', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (res.status === 401) {
-        handleAuthExpired();
-        return;
-      }
-      if (!res.ok) return;
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'nexus_ai_manager.zip';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } finally {
-      setDownloadingZip(false);
-    }
-  };
+  const viewerIsSuperAdmin = Boolean(
+    siteStats?.currentUserIsSuperAdmin ??
+      authUser.isSuperAdmin ??
+      authUser.source === 'env'
+  );
 
   const tabMeta: Record<ActiveTab, { label: string; shortLabel: string; title: string; subtitle: string }> = {
     home: {
@@ -507,13 +485,29 @@ export default function App() {
     },
   };
 
-  const navItems: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
-    { id: 'home', label: sc.nav.home, shortLabel: sc.nav.homeShort, icon: <Home className="w-4 h-4 shrink-0" /> },
-    { id: 'chat', label: t.tabs.chat, shortLabel: t.tabs.chatShort, icon: <MessageSquare className="w-4 h-4 shrink-0" /> },
-    { id: 'console', label: t.tabs.console, shortLabel: t.tabs.consoleShort, icon: <TerminalSquare className="w-4 h-4 shrink-0" /> },
-    { id: 'admin', label: sc.nav.admin, shortLabel: sc.nav.adminShort, icon: <Settings2 className="w-4 h-4 shrink-0" /> },
-    { id: 'codebase', label: t.tabs.codebase, shortLabel: t.tabs.codebaseShort, icon: <Code2 className="w-4 h-4 shrink-0" /> },
-    { id: 'architecture', label: t.tabs.architecture, shortLabel: t.tabs.architectureShort, icon: <Layers className="w-4 h-4 shrink-0" /> },
+  const navItems: Array<{
+    id: ActiveTab;
+    label: string;
+    shortLabel: string;
+    icon: React.ReactNode;
+    mobileIcon: React.ReactNode;
+  }> = [
+    { id: 'home', label: sc.nav.home, shortLabel: sc.nav.homeShort, icon: <Home className="w-4 h-4 shrink-0" />, mobileIcon: <Home className="w-5 h-5 shrink-0" strokeWidth={2} /> },
+    { id: 'chat', label: t.tabs.chat, shortLabel: t.tabs.chatShort, icon: <MessageSquare className="w-4 h-4 shrink-0" />, mobileIcon: <MessageSquare className="w-5 h-5 shrink-0" strokeWidth={2} /> },
+    { id: 'console', label: t.tabs.console, shortLabel: t.tabs.consoleShort, icon: <TerminalSquare className="w-4 h-4 shrink-0" />, mobileIcon: <TerminalSquare className="w-5 h-5 shrink-0" strokeWidth={2} /> },
+    { id: 'admin', label: sc.nav.admin, shortLabel: sc.nav.adminShort, icon: <Settings2 className="w-4 h-4 shrink-0" />, mobileIcon: <Settings2 className="w-5 h-5 shrink-0" strokeWidth={2} /> },
+    ...(viewerIsSuperAdmin
+      ? [
+          {
+            id: 'codebase' as ActiveTab,
+            label: t.tabs.codebase,
+            shortLabel: t.tabs.codebaseShort,
+            icon: <Code2 className="w-4 h-4 shrink-0" />,
+            mobileIcon: <Code2 className="w-5 h-5 shrink-0" strokeWidth={2} />,
+          },
+        ]
+      : []),
+    { id: 'architecture', label: t.tabs.architecture, shortLabel: t.tabs.architectureShort, icon: <Layers className="w-4 h-4 shrink-0" />, mobileIcon: <Layers className="w-5 h-5 shrink-0" strokeWidth={2} /> },
   ];
 
   const mobileNavItems = navItems.filter((item) => item.id !== 'architecture');
@@ -571,14 +565,16 @@ export default function App() {
           <div className="text-[11px] text-slate-600 dark:text-slate-300 px-1 truncate">
             {authUser.fullName || `ID ${authUser.id}`}
           </div>
-          <button
-            type="button"
-            onClick={() => setOwnerModalOpen(true)}
-            className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/60 rounded-md hover:bg-blue-100 dark:hover:bg-blue-950 transition-colors whitespace-nowrap"
-          >
-            <span>{t.shell.addOwnerBtn}</span>
-            <UserPlus className="w-3.5 h-3.5 shrink-0" />
-          </button>
+          {viewerIsSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setOwnerModalOpen(true)}
+              className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/60 rounded-md hover:bg-blue-100 dark:hover:bg-blue-950 transition-colors whitespace-nowrap"
+            >
+              <span>{t.shell.addOwnerBtn}</span>
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleTheme}
@@ -641,15 +637,17 @@ export default function App() {
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setOwnerModalOpen(true)}
-              title={t.shell.addOwnerBtn}
-              className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 rounded-md hover:bg-blue-100 dark:hover:bg-blue-950 whitespace-nowrap shrink-0"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{t.shell.addOwnerBtn}</span>
-            </button>
+            {viewerIsSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => setOwnerModalOpen(true)}
+                title={t.shell.addOwnerBtn}
+                className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 rounded-md hover:bg-blue-100 dark:hover:bg-blue-950 whitespace-nowrap shrink-0"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t.shell.addOwnerBtn}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -659,21 +657,10 @@ export default function App() {
             >
               <Lock className="w-3.5 h-3.5" />
             </button>
-
-            <button
-              type="button"
-              disabled={downloadingZip}
-              onClick={() => void handleDownloadZip()}
-              className={`nexus-btn-press inline-flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0 ${accent.primaryBg} ${accent.primaryHover}`}
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span className="sm:hidden">.zip</span>
-              <span className="hidden sm:inline">{t.shell.downloadZip}</span>
-            </button>
           </div>
         </header>
 
-        <main className="flex-1 px-3 py-4 sm:p-6 pb-24 lg:pb-6 max-w-[1280px] w-full mx-auto space-y-4 sm:space-y-6 min-w-0">
+        <main className="flex-1 px-3 py-4 sm:p-6 pb-28 lg:pb-6 max-w-[1280px] w-full mx-auto space-y-4 sm:space-y-6 min-w-0">
           {activeTab !== 'home' && (
             <div>
               <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">
@@ -740,7 +727,7 @@ export default function App() {
               onRefreshStats={handleRefreshStats}
             />
           )}
-          {activeTab === 'codebase' && (
+          {activeTab === 'codebase' && viewerIsSuperAdmin && (
             <CodebaseExplorer
               initialPath={requestedFile}
               authToken={authToken}
@@ -748,12 +735,27 @@ export default function App() {
               t={t.codebase}
             />
           )}
+          {activeTab === 'codebase' && !viewerIsSuperAdmin && (
+            <div className="p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center space-y-2">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                Kodlar bo‘limi faqat 2 ta asosiy ADMIN uchun ochiq
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('home')}
+                className="inline-flex items-center justify-center px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
+              >
+                {sc.nav.home}
+              </button>
+            </div>
+          )}
           {activeTab === 'architecture' && (
             <ArchitectureView
               lang={lang}
               authToken={authToken}
               t={t.architecture}
               onOpenEnvFile={() => {
+                if (!viewerIsSuperAdmin) return;
                 setRequestedFile('.env.example');
                 setActiveTab('codebase');
               }}
@@ -762,26 +764,70 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile / Telegram Mini App Bottom Tab Navigation */}
+      {/* Mobile / Telegram Mini App Pure Icon-Only Floating Glass Lens Dock */}
       <nav
         aria-label={t.shell.mobileNavAria}
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur grid grid-cols-5 pb-[env(safe-area-inset-bottom)]"
+        className="lg:hidden fixed inset-x-0 bottom-0 z-40 px-4 sm:px-6 pointer-events-none"
+        style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 14px)' }}
       >
-        {mobileNavItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setActiveTab(item.id)}
-            className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 text-[11px] font-medium transition-colors ${
-              activeTab === item.id
-                ? accent.primaryText
-                : 'text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            {item.icon}
-            <span className="truncate max-w-full">{item.shortLabel}</span>
-          </button>
-        ))}
+        {(() => {
+          const activeMobileIdx = mobileNavItems.findIndex((item) => item.id === activeTab);
+          const hasActiveLens = activeMobileIdx >= 0;
+          const count = mobileNavItems.length;
+          return (
+            <div className="nexus-glass-dock pointer-events-auto relative mx-auto max-w-[360px] rounded-full p-1.5">
+              {/* Top specular rim highlight */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-7 top-px h-px rounded-full bg-gradient-to-r from-transparent via-white/85 dark:via-sky-100/60 to-transparent"
+              />
+              <div
+                className="relative grid items-center"
+                style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
+              >
+                {/* Sliding optical glass lens */}
+                <div
+                  aria-hidden="true"
+                  className="nexus-glass-lens pointer-events-none absolute inset-y-0 left-0 rounded-full"
+                  style={{
+                    width: `${100 / count}%`,
+                    transform: `translate3d(${Math.max(0, activeMobileIdx) * 100}%, 0, 0)`,
+                    opacity: hasActiveLens ? 1 : 0,
+                  }}
+                >
+                  <div className="pointer-events-none absolute inset-x-3 top-1 h-px rounded-full bg-gradient-to-r from-transparent via-white/95 to-transparent" />
+                </div>
+
+                {mobileNavItems.map((item) => {
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      aria-label={item.label}
+                      title={item.label}
+                      aria-current={isActive ? 'page' : undefined}
+                      className={`relative z-10 flex items-center justify-center h-[52px] min-w-[44px] rounded-full transition-all duration-200 active:scale-90 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/70 ${
+                        isActive
+                          ? 'text-sky-600 dark:text-sky-300'
+                          : 'text-slate-600 dark:text-slate-200/80 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <span
+                        className={`flex items-center justify-center transition-transform duration-200 ${
+                          isActive ? 'scale-110 nexus-glass-icon-active' : 'scale-100'
+                        }`}
+                      >
+                        {item.mobileIcon}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
       </nav>
 
       <OwnerManagerModal

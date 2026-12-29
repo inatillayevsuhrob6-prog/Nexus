@@ -1194,11 +1194,10 @@ function getVisibleChannelsForOwner(telegramId: number, list: ConnectedChannel[]
 
 function canViewerSeeOwner(viewerId: number, targetId: number): boolean {
   if (viewerId === targetId) return true;
-  if (isRootOwnerId(viewerId)) return true;
-  // Root owner (OWNER_ID_1) is 100% invisible to co-owner (OWNER_ID_2) and all added admins
-  if (isRootOwnerId(targetId)) return false;
-  // All founding env owners are 100% invisible to added admins
-  if (isSuperAdminId(targetId) && !isSuperAdminId(viewerId)) return false;
+  // Both founding super-admins (OWNER_ID_1 & OWNER_ID_2) see each other and ALL added admins
+  if (isSuperAdminId(viewerId)) return true;
+  // Added admins / buyers can NEVER see founding super-admins or their main-admin status
+  if (isSuperAdminId(targetId)) return false;
   return true;
 }
 
@@ -1226,13 +1225,15 @@ function getStealthNotificationTargets(actorId?: number, channelId?: number): nu
 }
 
 function sanitizeOwnerProfileForViewer(profile: OwnerProfile, viewerId: number): OwnerProfile {
-  const superAdmin = isSuperAdminId(profile.id);
+  const viewerIsSuper = isSuperAdminId(viewerId);
+  const targetIsSuper = isSuperAdminId(profile.id);
   const rootOwner = isRootOwnerId(profile.id);
   const perms = getOwnerPermissions(profile.id);
   return {
     ...profile,
-    isSuperAdmin: superAdmin,
-    // Never reveal root flag to anyone other than root itself
+    // Never reveal founding/main-admin status to added admins / buyers
+    source: viewerIsSuper ? profile.source : 'added',
+    isSuperAdmin: viewerIsSuper ? targetIsSuper : false,
     isRootOwner: viewerId === profile.id ? rootOwner : false,
     canViewChannels: perms.canViewChannels,
     permissions: perms,
@@ -5466,16 +5467,17 @@ async function startServer() {
 
   app.get('/api/studio/owners', async (req: AuthenticatedRequest, res: Response) => {
     const currentId = req.ownerSession?.telegramId ?? 0;
-    const { owner1, owner2 } = getConfiguredOwners();
+    const viewerIsSuper = isSuperAdminId(currentId);
+    const { owner1, owner2, envIds, addedIds } = getConfiguredOwners();
     const visibleIds = getVisibleOwnerIdsForViewer(currentId);
     const profiles = await Promise.all(visibleIds.map((id) => resolveTelegramOwnerProfile(id)));
     const owners = profiles.map((p) => ({
       ...sanitizeOwnerProfileForViewer(p, currentId),
       isSelf: p.id === currentId,
     }));
-    const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(currentId, owner1);
-    const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(currentId, owner2);
-    const availableChannels = isSuperAdminId(currentId)
+    const canSeeOwner1 = viewerIsSuper && owner1 > 0 && canViewerSeeOwner(currentId, owner1);
+    const canSeeOwner2 = viewerIsSuper && owner2 > 0 && canViewerSeeOwner(currentId, owner2);
+    const availableChannels = viewerIsSuper
       ? Array.from(connectedChannels.values())
           .filter((c) => c.connected)
           .map((c) => ({ chatId: c.chatId, title: c.title, username: c.username }))
@@ -5485,8 +5487,11 @@ async function startServer() {
       owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
       owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
       availableChannels,
-      currentUserIsSuperAdmin: isSuperAdminId(currentId),
+      currentUserIsSuperAdmin: viewerIsSuper,
       currentUserIsRootOwner: isRootOwnerId(currentId),
+      mainOwnersCount: viewerIsSuper ? envIds.length : 0,
+      addedOwnersCount: viewerIsSuper ? addedIds.length : owners.length,
+      totalOwnersCount: owners.length,
     });
   });
 
@@ -5501,17 +5506,32 @@ async function startServer() {
       res.status(400).json({ error: 'To‘g‘ri Telegram raqamli ID kiriting (masalan: 123456789).' });
       return;
     }
-    const { allowed, owner1, owner2 } = getConfiguredOwners();
+    const { allowed, owner1, owner2, envIds } = getConfiguredOwners();
     if (allowed.has(newId)) {
-      res.status(409).json({ error: `Telegram ID ${newId} allaqachon ADMIN ro‘yxatida bor.` });
+      res.status(409).json({
+        error: envIds.includes(newId)
+          ? `Telegram ID ${newId} allaqachon ASOSIY ADMIN ro‘yxatida bor (himoyalangan).`
+          : `Telegram ID ${newId} allaqachon qo‘shilgan ADMIN ro‘yxatida bor.`,
+      });
       return;
     }
 
     addedOwnerIds.add(newId);
     // Default added admin permissions: channels HIDDEN until super-admin explicitly enables them!
+    const canViewChannels = Boolean(req.body?.canViewChannels === true);
+    const rawAllowed = Array.isArray(req.body?.allowedChannelIds) ? req.body.allowedChannelIds : [];
+    const validAllowedIds: number[] = canViewChannels
+      ? Array.from(
+          new Set(
+            rawAllowed
+              .map((v: unknown) => Number(v))
+              .filter((v: number) => Number.isInteger(v) && v !== 0 && connectedChannels.has(v))
+          )
+        )
+      : [];
     ownerPermissions.set(newId, {
-      canViewChannels: Boolean(req.body?.canViewChannels === true),
-      allowedChannelIds: [],
+      canViewChannels,
+      allowedChannelIds: validAllowedIds,
     });
     strangerNoticeSent.delete(newId);
     saveRuntimeChannels();
@@ -5544,12 +5564,16 @@ async function startServer() {
     }));
     const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(actorId, owner1);
     const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(actorId, owner2);
+    const nextCfg = getConfiguredOwners();
     res.json({
       ok: true,
       owner: addedProfile,
       owners,
       owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
       owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
+      mainOwnersCount: nextCfg.envIds.length,
+      addedOwnersCount: nextCfg.addedIds.length,
+      totalOwnersCount: owners.length,
     });
   });
 
@@ -5647,11 +5671,15 @@ async function startServer() {
     }));
     const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(actorId, owner1);
     const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(actorId, owner2);
+    const nextCfg = getConfiguredOwners();
     res.json({
       ok: true,
       owners,
       owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
       owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
+      mainOwnersCount: nextCfg.envIds.length,
+      addedOwnersCount: nextCfg.addedIds.length,
+      totalOwnersCount: owners.length,
     });
   });
 
@@ -6098,12 +6126,22 @@ async function startServer() {
     }
   });
 
-  app.get('/api/project/tree', (_req: Request, res: Response) => {
+  app.get('/api/project/tree', (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Kodlar bo‘limi faqat 2 ta asosiy ADMIN uchun ochiq.' });
+      return;
+    }
     const tree = buildFileTree(PROJECT_ROOT);
     res.json({ root: 'nexus_ai_manager', tree });
   });
 
-  app.get('/api/project/file', (req: Request, res: Response) => {
+  app.get('/api/project/file', (req: AuthenticatedRequest, res: Response) => {
+    const actorId = req.ownerSession?.telegramId ?? 0;
+    if (!isSuperAdminId(actorId)) {
+      res.status(403).json({ error: 'Kod fayllarini ko‘rish faqat 2 ta asosiy ADMIN uchun ochiq.' });
+      return;
+    }
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     const safePath = resolveSafeProjectPath(rel);
     if (!safePath || !fs.existsSync(safePath) || fs.statSync(safePath).isDirectory()) {
@@ -6114,17 +6152,8 @@ async function startServer() {
     res.json({ path: rel, content, bytes: Buffer.byteLength(content, 'utf-8') });
   });
 
-  app.get('/api/project/download', async (_req: Request, res: Response) => {
-    try {
-      const zip = new JSZip();
-      addDirToZip(zip, PROJECT_ROOT, 'nexus_ai_manager');
-      const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', 'attachment; filename="nexus_ai_manager.zip"');
-      res.send(buffer);
-    } catch {
-      res.status(500).json({ error: 'ZIP arxivini yaratishda xatolik yuz berdi.' });
-    }
+  app.get('/api/project/download', (_req: Request, res: Response) => {
+    res.status(403).json({ error: 'Loyiha kodini yuklab olish butunlay o‘chirib qo‘yilgan.' });
   });
 
   app.post('/api/studio/generate-post', async (req: Request, res: Response) => {

@@ -29,9 +29,7 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
 
   const [hidden, setHidden] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return Boolean(
-      window.matchMedia?.('(max-width: 767px), (pointer: coarse), (prefers-reduced-motion: reduce)').matches
-    );
+    return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   });
   const [bubble, setBubble] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -46,12 +44,12 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
 
   // Smooth spring physics state stored in ref (zero React re-renders per frame!)
   const physicsRef = useRef({
-    x: typeof window !== 'undefined' ? Math.max(24, window.innerWidth - 118) : 240,
-    y: typeof window !== 'undefined' ? Math.max(120, window.innerHeight - 150) : 240,
+    x: typeof window !== 'undefined' ? Math.max(16, window.innerWidth - (window.innerWidth < 640 ? 78 : 118)) : 240,
+    y: typeof window !== 'undefined' ? Math.max(88, window.innerHeight - (window.innerWidth < 640 ? 178 : 150)) : 240,
     vx: 0,
     vy: 0,
-    targetX: typeof window !== 'undefined' ? Math.max(24, window.innerWidth - 118) : 240,
-    targetY: typeof window !== 'undefined' ? Math.max(120, window.innerHeight - 150) : 240,
+    targetX: typeof window !== 'undefined' ? Math.max(16, window.innerWidth - (window.innerWidth < 640 ? 78 : 118)) : 240,
+    targetY: typeof window !== 'undefined' ? Math.max(88, window.innerHeight - (window.innerWidth < 640 ? 178 : 150)) : 240,
     tilt: 0,
     dragging: false,
     dragOffsetX: 0,
@@ -287,7 +285,7 @@ export const InteractiveRobotCompanion: React.FC<InteractiveRobotCompanionProps>
         />
 
         {/* Sleek Animated Mini Robot SVG */}
-        <div className={`relative w-full h-full flex items-center justify-center transition-transform duration-200 ${isSpinning ? 'nexus-robot-spin' : isDragging ? 'scale-110' : 'hover:scale-105'}`}>
+        <div className={`relative w-full h-full flex items-center justify-center transition-transform duration-200 scale-[0.8] sm:scale-100 ${isSpinning ? 'nexus-robot-spin' : isDragging ? 'scale-95 sm:scale-110' : 'hover:scale-90 sm:hover:scale-105'}`}>
           <svg
             viewBox="0 0 80 86"
             className="w-[74px] h-[80px] drop-shadow-[0_10px_18px_rgba(15,23,42,0.28)]"

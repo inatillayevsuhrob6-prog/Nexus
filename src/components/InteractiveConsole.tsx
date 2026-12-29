@@ -34,6 +34,7 @@ import { I18N, type AppLang, type Translations } from '../i18n';
 import type { AuthOwnerProfile } from './LockScreen';
 import { MediaStudioCard } from './MediaStudioCard';
 import { LiveVoiceModal } from './LiveVoiceModal';
+import { AddOwnerPermissionModal } from './AddOwnerPermissionModal';
 
 interface ConnectedChannel {
   chatId: number;
@@ -111,6 +112,8 @@ interface DetectedOwnerProfile {
   role: ActorRole;
   authorized: boolean;
   source?: 'env' | 'added';
+  isSuperAdmin?: boolean;
+  isRootOwner?: boolean;
   isSelf?: boolean;
   fullName: string | null;
   username: string | null;
@@ -202,6 +205,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
   const [stopAll, setStopAll] = useState<boolean>(false);
   const [ownersList, setOwnersList] = useState<DetectedOwnerProfile[]>([{ ...authUser, isSelf: true }]);
   const [newOwnerIdInput, setNewOwnerIdInput] = useState<string>('');
+  const [pendingOwnerId, setPendingOwnerId] = useState<number | null>(null);
   const [addingOwner, setAddingOwner] = useState<boolean>(false);
   const [removingOwnerId, setRemovingOwnerId] = useState<number | null>(null);
   const [ownerActionMsg, setOwnerActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -445,20 +449,31 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
     }
   };
 
-  const handleAddOwner = async (e: React.FormEvent) => {
+  const handleAddOwner = (e: React.FormEvent) => {
     e.preventDefault();
     const numericId = Number(newOwnerIdInput.trim());
     if (!Number.isInteger(numericId) || numericId <= 0) {
       setOwnerActionMsg({ type: 'err', text: t.telegramIdPlaceholder });
       return;
     }
+    setOwnerActionMsg(null);
+    setPendingOwnerId(numericId);
+  };
+
+  const handleConfirmAddOwner = async (perms: { canViewChannels: boolean; allowedChannelIds: number[] }) => {
+    if (!pendingOwnerId) return;
+    const numericId = pendingOwnerId;
     setAddingOwner(true);
     setOwnerActionMsg(null);
     try {
       const res = await authFetch('/api/studio/owners/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ telegramId: numericId }),
+        body: JSON.stringify({
+          telegramId: numericId,
+          canViewChannels: perms.canViewChannels,
+          allowedChannelIds: perms.allowedChannelIds,
+        }),
       });
       const data = await parseApiJson<{
         ok?: boolean;
@@ -468,10 +483,17 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
       if (!res.ok) throw new Error(data.error || 'Error');
       if (Array.isArray(data.owners)) setOwnersList(data.owners);
       setNewOwnerIdInput('');
+      setPendingOwnerId(null);
       const namePart = data.owner?.fullName || `ID ${numericId}`;
-      setOwnerActionMsg({ type: 'ok', text: `✓ ${namePart} ADMIN sifatida qo‘shildi` });
-      pushAudit(`+ ADMIN: ${namePart} (${numericId})`);
+      const chNote = perms.canViewChannels
+        ? perms.allowedChannelIds.length > 0
+          ? `(${perms.allowedChannelIds.length} ta tanlangan kanal ochiq)`
+          : '(barcha kanallar ochiq)'
+        : '(alohida — bizning kanallar yopiq)';
+      setOwnerActionMsg({ type: 'ok', text: `✓ ${namePart} ADMIN sifatida qo‘shildi ${chNote}` });
+      pushAudit(`+ ADMIN: ${namePart} (${numericId}) ${chNote}`);
     } catch (err) {
+      setPendingOwnerId(null);
       setOwnerActionMsg({ type: 'err', text: err instanceof Error ? err.message : 'Error' });
     } finally {
       setAddingOwner(false);
@@ -1254,7 +1276,9 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             {ownersList.length}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {t.savedAutoSyncBadge}
+            {Boolean(authUser.isSuperAdmin ?? authUser.source === 'env')
+              ? `Asosiy: ${ownersList.filter((o) => o.isSuperAdmin || o.source === 'env').length} · Qo‘shilgan: ${ownersList.filter((o) => !o.isSuperAdmin && o.source !== 'env').length}`
+              : t.savedAutoSyncBadge}
           </p>
         </div>
       </div>
@@ -1272,7 +1296,7 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded">
-                  ADMIN #1
+                  {Boolean(authUser.isSuperAdmin ?? authUser.source === 'env') ? 'ASOSIY ADMIN' : 'ADMIN'}
                 </span>
                 <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                   {authUser.fullName || (authUser.username ? `@${authUser.username}` : `ID ${authUser.id}`)}
@@ -1288,121 +1312,143 @@ export const InteractiveConsole: React.FC<InteractiveConsoleProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (!guardOwner()) return;
-              const next = !stopAll;
-              setStopAll(next);
-              void authFetch('/api/studio/stop-all', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ stopAll: next }),
-              }).catch(() => {});
-              pushAudit(next ? t.stopAllEnable : t.stopAllDisable);
-            }}
-            className={`inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 w-full sm:w-auto ${
-              stopAll
-                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                : 'bg-rose-600 hover:bg-rose-700 text-white'
-            }`}
-          >
-            <ShieldAlert className="w-4 h-4 shrink-0" />
-            <span>{stopAll ? t.stopAllDisable : t.stopAllEnable}</span>
-          </button>
-        </div>
-
-        {/* Owner qo'shish va Tasdiqlangan OWNER lar boshqaruvi */}
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h2 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-blue-600 shrink-0" />
-                <span>{t.ownersTitle}</span>
-              </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{t.ownersDesc}</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-            {ownersList.map((owner) => (
-              <div
-                key={owner.id}
-                className="px-3 py-2 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <ProfileAvatar
-                    profile={owner}
-                    fallbackLabel="A"
-                    authToken={authToken}
-                    size="sm"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {owner.fullName || (owner.username ? `@${owner.username}` : `ID ${owner.id}`)}
-                      </span>
-                      {owner.isSelf && (
-                        <span className="text-[10px] font-semibold px-1.5 py-0.2 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 rounded">
-                          {t.selfBadge}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-500 tabular-nums">
-                      <span>{owner.id}</span>
-                      <span>·</span>
-                      <span>{owner.source === 'env' ? t.envBadge : t.addedBadge}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {owner.source === 'added' && !owner.isSelf && (
-                  <button
-                    type="button"
-                    disabled={removingOwnerId === owner.id}
-                    onClick={() => void handleRemoveOwner(owner.id)}
-                    title={t.removeOwnerBtn}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded border border-rose-200 dark:border-rose-900/50 shrink-0 disabled:opacity-50"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>{t.removeOwnerBtn}</span>
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <form onSubmit={handleAddOwner} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-            <input
-              type="text"
-              inputMode="numeric"
-              value={newOwnerIdInput}
-              onChange={(e) => setNewOwnerIdInput(e.target.value)}
-              placeholder={t.addOwnerPlaceholder}
-              className="flex-1 px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-            />
+          {Boolean(authUser.isSuperAdmin ?? authUser.source === 'env') && (
             <button
-              type="submit"
-              disabled={addingOwner}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>{addingOwner ? t.addingOwner : t.addOwnerBtn}</span>
-            </button>
-          </form>
-
-          {ownerActionMsg && (
-            <p
-              className={`text-xs ${
-                ownerActionMsg.type === 'ok'
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-rose-600 dark:text-rose-400'
+              type="button"
+              onClick={() => {
+                if (!guardOwner()) return;
+                const next = !stopAll;
+                setStopAll(next);
+                void authFetch('/api/studio/stop-all', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ stopAll: next }),
+                }).catch(() => {});
+                pushAudit(next ? t.stopAllEnable : t.stopAllDisable);
+              }}
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 w-full sm:w-auto ${
+                stopAll
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-rose-600 hover:bg-rose-700 text-white'
               }`}
             >
-              {ownerActionMsg.text}
-            </p>
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>{stopAll ? t.stopAllDisable : t.stopAllEnable}</span>
+            </button>
           )}
         </div>
+
+        {/* Owner qo'shish va Tasdiqlangan OWNER lar boshqaruvi (ONLY visible to the 2 founding super-admins) */}
+        {Boolean(authUser.isSuperAdmin ?? authUser.source === 'env') && (
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>
+                    {t.ownersTitle} · Jami: {ownersList.length} (Asosiy: {ownersList.filter((o) => o.isSuperAdmin || o.source === 'env').length}, Qo‘shilgan: {ownersList.filter((o) => !o.isSuperAdmin && o.source !== 'env').length})
+                  </span>
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{t.ownersDesc}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+              {ownersList.map((owner) => {
+                const isMainOwner = Boolean(owner.isSuperAdmin || owner.source === 'env');
+                return (
+                  <div
+                    key={owner.id}
+                    className="px-3 py-2 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ProfileAvatar
+                        profile={owner}
+                        fallbackLabel="A"
+                        authToken={authToken}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {owner.fullName || (owner.username ? `@${owner.username}` : `ID ${owner.id}`)}
+                          </span>
+                          {owner.isSelf && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.2 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 rounded">
+                              {t.selfBadge}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-500 tabular-nums">
+                          <span>{owner.id}</span>
+                          <span>·</span>
+                          <span>{isMainOwner ? 'Asosiy (himoyalangan)' : t.addedBadge}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {!isMainOwner && !owner.isSelf && (
+                      <button
+                        type="button"
+                        disabled={removingOwnerId === owner.id}
+                        onClick={() => void handleRemoveOwner(owner.id)}
+                        title={t.removeOwnerBtn}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded border border-rose-200 dark:border-rose-900/50 shrink-0 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{t.removeOwnerBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <form onSubmit={handleAddOwner} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={newOwnerIdInput}
+                onChange={(e) => setNewOwnerIdInput(e.target.value)}
+                placeholder={t.addOwnerPlaceholder}
+                className="flex-1 px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+              <button
+                type="submit"
+                disabled={addingOwner}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>{addingOwner ? t.addingOwner : t.addOwnerBtn}</span>
+              </button>
+            </form>
+
+            <AddOwnerPermissionModal
+              open={pendingOwnerId !== null}
+              telegramId={pendingOwnerId}
+              channels={channels.filter((c) => c.connected).map((c) => ({
+                chatId: c.chatId,
+                title: c.title,
+                username: c.username,
+              }))}
+              busy={addingOwner}
+              onCancel={() => setPendingOwnerId(null)}
+              onConfirm={(perms) => void handleConfirmAddOwner(perms)}
+            />
+
+            {ownerActionMsg && (
+              <p
+                className={`text-xs ${
+                  ownerActionMsg.type === 'ok'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {ownerActionMsg.text}
+              </p>
+            )}
+          </div>
+        )}
 
         {groqReady === false && (
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-xs text-amber-700 dark:text-amber-300">

@@ -22,6 +22,7 @@ import {
   type SiteStats,
 } from '../lib/siteConfig';
 import type { AuthOwnerProfile } from './LockScreen';
+import { AddOwnerPermissionModal } from './AddOwnerPermissionModal';
 
 type AdminSubTab = 'login' | 'home' | 'ai' | 'design' | 'users' | 'stats';
 
@@ -136,6 +137,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
   const [savingPermId, setSavingPermId] = useState<number | null>(null);
   const [ownersLoading, setOwnersLoading] = useState<boolean>(false);
   const [newOwnerId, setNewOwnerId] = useState<string>('');
+  const [pendingOwnerId, setPendingOwnerId] = useState<number | null>(null);
   const [ownerActionBusy, setOwnerActionBusy] = useState<boolean>(false);
   const [ownerMsg, setOwnerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<number | null>(null);
@@ -301,13 +303,20 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
     }
   };
 
-  const handleAddOwner = async (e: React.FormEvent) => {
+  const handleAddOwner = (e: React.FormEvent) => {
     e.preventDefault();
     const numericId = Number(newOwnerId.trim());
     if (!Number.isInteger(numericId) || numericId <= 0) {
       setOwnerMsg({ type: 'err', text: 'To‘g‘ri Telegram ID kiriting (masalan: 123456789).' });
       return;
     }
+    setOwnerMsg(null);
+    setPendingOwnerId(numericId);
+  };
+
+  const handleConfirmAddOwner = async (perms: { canViewChannels: boolean; allowedChannelIds: number[] }) => {
+    if (!pendingOwnerId) return;
+    const numericId = pendingOwnerId;
     setOwnerActionBusy(true);
     setOwnerMsg(null);
     try {
@@ -317,7 +326,11 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ telegramId: numericId }),
+        body: JSON.stringify({
+          telegramId: numericId,
+          canViewChannels: perms.canViewChannels,
+          allowedChannelIds: perms.allowedChannelIds,
+        }),
       });
       if (res.status === 401) {
         onAuthExpired();
@@ -329,10 +342,17 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
       setOwners(nextList);
       hydratePermDrafts(nextList);
       setNewOwnerId('');
-      setOwnerMsg({ type: 'ok', text: `ID ${numericId} qo‘shildi. Kanallar standart holatda yopiq (ruxsatni pastdan yoqishingiz mumkin).` });
+      setPendingOwnerId(null);
+      const chNote = perms.canViewChannels
+        ? perms.allowedChannelIds.length > 0
+          ? `${perms.allowedChannelIds.length} ta tanlangan kanal ochiq qilindi.`
+          : 'Barcha ulangan kanallar ochiq qilindi.'
+        : 'Alohida rejim: bizning kanallarimiz yopiq.';
+      setOwnerMsg({ type: 'ok', text: `ID ${numericId} qo‘shildi. ${chNote}` });
       onOwnersUpdated();
       refreshStatsRef.current();
     } catch (err) {
+      setPendingOwnerId(null);
       setOwnerMsg({
         type: 'err',
         text: err instanceof Error ? err.message : 'Xatolik yuz berdi.',
@@ -1062,6 +1082,15 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
             </form>
           )}
 
+          <AddOwnerPermissionModal
+            open={pendingOwnerId !== null}
+            telegramId={pendingOwnerId}
+            channels={availableChannels}
+            busy={ownerActionBusy}
+            onCancel={() => setPendingOwnerId(null)}
+            onConfirm={(perms) => void handleConfirmAddOwner(perms)}
+          />
+
           {ownerMsg && (
             <div
               className={`px-4 py-3 rounded-xl border text-xs font-medium ${
@@ -1076,9 +1105,16 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
 
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                {isSuperAdmin ? `Tasdiqlangan ADMIN lar (${owners.length})` : 'ADMIN profili'}
-              </h3>
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  {isSuperAdmin ? `Tasdiqlangan ADMIN lar (${owners.length})` : 'ADMIN profili'}
+                </h3>
+                {isSuperAdmin && (
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
+                    Asosiy: {owners.filter((o) => o.source === 'env' || o.isSuperAdmin).length} · Qo‘shilgan: {owners.filter((o) => o.source !== 'env' && !o.isSuperAdmin).length} · Jami: {owners.length}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => void fetchOwners()}
