@@ -8,6 +8,7 @@ import http from 'http';
 import net from 'net';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import JSZip from 'jszip';
 
@@ -7374,10 +7375,37 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    const candidateDistDirs = [
+      path.resolve(process.cwd(), 'dist'),
+      path.resolve(moduleDir, 'dist'),
+    ];
+    const distDir =
+      candidateDistDirs.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ??
+      candidateDistDirs[0];
+    const indexHtmlPath = path.join(distDir, 'index.html');
+    if (!fs.existsSync(indexHtmlPath)) {
+      console.error(
+        `[NEXUS] Production build topilmadi (${indexHtmlPath}). Serverda "npm run build" bajaring.`
+      );
+    }
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (!fs.existsSync(indexHtmlPath)) {
+        res
+          .status(503)
+          .type('text/plain; charset=utf-8')
+          .send('Frontend build (dist/index.html) topilmadi. Serverda "npm run build" bajarib, Restart bosing.');
+        return;
+      }
+      res.sendFile(indexHtmlPath, (err) => {
+        if (err && !res.headersSent) {
+          res
+            .status(500)
+            .type('text/plain; charset=utf-8')
+            .send('Sahifani ochishda xatolik yuz berdi.');
+        }
+      });
     });
   }
 
