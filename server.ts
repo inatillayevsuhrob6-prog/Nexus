@@ -6187,6 +6187,12 @@ async function startServer() {
         `✅ <b>Kod bilan tasdiqlandi va Foydalanuvchi sifatida qo‘shildi!</b>\n🆔 ID: <code>${item.telegramId}</code>${safeName ? `\n👤 Ism: <b>${safeName}</b>` : ''}`
       );
     }
+    if (!item.setupToken) {
+      res.status(503).json({
+        error: 'Bot sozlanmagan yoki tasdiqlashni yakunlab bo‘lmadi. @inatillayev_070 ga murojaat qiling.',
+      });
+      return;
+    }
     res.json({
       ok: true,
       setupToken: item.setupToken,

@@ -64,7 +64,7 @@ async function runJsStep() {
   }
   const jsRel = '/' + path.relative(distDir, path.resolve(rootDir, jsOut)).replace(/\\/g, '/');
   fs.writeFileSync(path.join(distDir, '.js-entry'), jsRel, 'utf8');
-  console.log(`[1/3] JS tayyor: ${jsRel}`);
+  console.log(`[1/4] JS tayyor: ${jsRel}`);
 }
 
 async function runCssStep() {
@@ -105,7 +105,7 @@ async function runCssStep() {
   fs.mkdirSync(assetsDir, { recursive: true });
   fs.writeFileSync(path.join(assetsDir, cssName), minified.code, 'utf8');
   fs.writeFileSync(path.join(distDir, '.css-entry'), `/assets/${cssName}`, 'utf8');
-  console.log(`[2/3] CSS tayyor: /assets/${cssName} (${(minified.code.length / 1024).toFixed(1)} KB)`);
+  console.log(`[2/4] CSS tayyor: /assets/${cssName} (${(minified.code.length / 1024).toFixed(1)} KB)`);
 }
 
 function runHtmlStep() {
@@ -147,7 +147,20 @@ function runHtmlStep() {
   fs.writeFileSync(path.join(distDir, 'index.html'), html, 'utf8');
   fs.rmSync(jsEntryPath, { force: true });
   fs.rmSync(cssEntryPath, { force: true });
-  console.log('[3/3] HTML va rasmlar tayyor: dist/index.html');
+  console.log('[3/4] HTML va rasmlar tayyor: dist/index.html');
+}
+
+async function runServerStep() {
+  const esbuild = await import('esbuild');
+  await esbuild.build({
+    entryPoints: [path.join(rootDir, 'server.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    packages: 'external',
+    outfile: path.join(rootDir, 'server.mjs'),
+  });
+  console.log('[4/4] Server tayyor: server.mjs');
 }
 
 function runAll() {
@@ -160,14 +173,14 @@ function runAll() {
     GOMAXPROCS: '1',
     NODE_OPTIONS: '--max-old-space-size=160',
   };
-  for (const phase of ['js', 'css', 'html']) {
+  for (const phase of ['js', 'css', 'html', 'server']) {
     execFileSync(process.execPath, [self, phase], {
       cwd: rootDir,
       env: lowMemEnv,
       stdio: 'inherit',
     });
   }
-  console.log('TAYYOR! Endi Alwaysdata panelidan Restart bosing.');
+  console.log('TAYYOR! Frontend (dist/) va Server (server.mjs) yangilandi. Alwaysdata panelidan Restart bosing.');
 }
 
 if (step === 'js') {
@@ -176,6 +189,8 @@ if (step === 'js') {
   await runCssStep();
 } else if (step === 'html') {
   runHtmlStep();
+} else if (step === 'server') {
+  await runServerStep();
 } else {
   runAll();
 }
