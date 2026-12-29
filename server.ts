@@ -1098,6 +1098,7 @@ interface OwnerPermissions {
   accountType?: AccountType;
   canViewChannels: boolean;
   allowedChannelIds: number[];
+  addedBy?: number;
 }
 
 interface OwnerProfile {
@@ -1183,6 +1184,7 @@ function getOwnerPermissions(telegramId: number): OwnerPermissions {
     allowedChannelIds: Array.isArray(stored.allowedChannelIds)
       ? stored.allowedChannelIds.filter((id) => Number.isInteger(id) && id !== 0)
       : [],
+    addedBy: Number.isInteger(stored.addedBy) && (stored.addedBy ?? 0) > 0 ? stored.addedBy : undefined,
   };
 }
 
@@ -1214,7 +1216,11 @@ function canViewerSeeOwner(viewerId: number, targetId: number): boolean {
   if (viewerId === targetId) return true;
   // Both founding super-admins (OWNER_ID_1 & OWNER_ID_2) see each other and ALL admins & users
   if (isSuperAdminId(viewerId)) return true;
-  // Added admins & regular users only see themselves — never founding owners or other accounts
+  // Added ADMINs see ONLY accounts they personally added (never founding owners or other admins' users)
+  if (isPanelAdminId(viewerId) && !isSuperAdminId(targetId)) {
+    return ownerPermissions.get(targetId)?.addedBy === viewerId;
+  }
+  // Regular users only see themselves
   return false;
 }
 
@@ -1424,6 +1430,133 @@ const RUNTIME_DATA_DIR = process.env.DATA_DIR?.trim()
   : process.cwd();
 const RUNTIME_STATE_FILE = path.join(RUNTIME_DATA_DIR, '.nexus_runtime_state.json');
 const RUNTIME_STATE_BACKUP_FILE = path.join(RUNTIME_DATA_DIR, '.nexus_runtime_state.bak.json');
+const TENANTS_DATA_DIR = path.join(RUNTIME_DATA_DIR, 'tenants');
+
+interface TenantDatabaseRecord {
+  ownerId: number;
+  dbLogin: string | null;
+  dbPasswordHash: string | null;
+  ownChannels: ConnectedChannel[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function getSafeTenantFilePath(ownerId: number): string | null {
+  if (!Number.isInteger(ownerId) || ownerId <= 0) return null;
+  const resolvedBase = path.resolve(TENANTS_DATA_DIR);
+  const resolvedTarget = path.resolve(resolvedBase, `${ownerId}.json`);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) return null;
+  return resolvedTarget;
+}
+
+function ensureTenantsDir(): void {
+  if (!fs.existsSync(TENANTS_DATA_DIR)) {
+    fs.mkdirSync(TENANTS_DATA_DIR, { recursive: true });
+  }
+}
+
+function hashDbPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${derived}`;
+}
+
+function verifyDbPassword(password: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, hexHash] = parts;
+  if (!salt || !hexHash) return false;
+  try {
+    const expected = Buffer.from(hexHash, 'hex');
+    const actual = crypto.scryptSync(password, salt, expected.length);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+function loadTenantDatabase(ownerId: number): TenantDatabaseRecord {
+  const fallback: TenantDatabaseRecord = {
+    ownerId,
+    dbLogin: null,
+    dbPasswordHash: null,
+    ownChannels: [],
+    notes: '',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const filePath = getSafeTenantFilePath(ownerId);
+  if (!filePath || !fs.existsSync(filePath)) return fallback;
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<TenantDatabaseRecord>;
+    return {
+      ownerId,
+      dbLogin: typeof raw.dbLogin === 'string' && raw.dbLogin.trim() ? raw.dbLogin.trim().toLowerCase() : null,
+      dbPasswordHash: typeof raw.dbPasswordHash === 'string' ? raw.dbPasswordHash : null,
+      ownChannels: Array.isArray(raw.ownChannels)
+        ? raw.ownChannels.filter((c) => c && Number.isInteger(c.chatId) && c.chatId !== 0)
+        : [],
+      notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 4000) : '',
+      createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : fallback.createdAt,
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : fallback.updatedAt,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveTenantDatabase(record: TenantDatabaseRecord): void {
+  const filePath = getSafeTenantFilePath(record.ownerId);
+  if (!filePath) return;
+  ensureTenantsDir();
+  const nextRecord: TenantDatabaseRecord = {
+    ...record,
+    dbLogin: record.dbLogin ? record.dbLogin.trim().toLowerCase() : null,
+    notes: (record.notes ?? '').slice(0, 4000),
+    updatedAt: new Date().toISOString(),
+  };
+  const tmpPath = `${filePath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(nextRecord, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function ensureTenantDatabaseExists(ownerId: number): TenantDatabaseRecord {
+  const filePath = getSafeTenantFilePath(ownerId);
+  const existing = loadTenantDatabase(ownerId);
+  if (filePath && !fs.existsSync(filePath)) {
+    saveTenantDatabase(existing);
+  }
+  return existing;
+}
+
+function listAllTenantDatabases(): TenantDatabaseRecord[] {
+  ensureTenantsDir();
+  const result: TenantDatabaseRecord[] = [];
+  try {
+    for (const entry of fs.readdirSync(TENANTS_DATA_DIR)) {
+      if (!entry.endsWith('.json') || entry.endsWith('.tmp')) continue;
+      const numId = Number(entry.slice(0, -5));
+      if (!Number.isInteger(numId) || numId <= 0) continue;
+      result.push(loadTenantDatabase(numId));
+    }
+  } catch {
+    // Return collected entries
+  }
+  return result;
+}
+
+function findTenantByDbLogin(login: string): TenantDatabaseRecord | null {
+  const normalized = login.trim().toLowerCase();
+  if (!normalized) return null;
+  for (const rec of listAllTenantDatabases()) {
+    if (rec.dbLogin && rec.dbLogin.toLowerCase() === normalized) {
+      return rec;
+    }
+  }
+  return null;
+}
 const connectedChannels = new Map<number, ConnectedChannel>();
 const publishedPostLocks = new Set<number>();
 const channelStatsHistory = new Map<number, ChartPoint[]>();
@@ -2309,6 +2442,10 @@ function loadRuntimeChannels(): void {
                   .map((v) => Number(v))
                   .filter((v) => Number.isInteger(v) && v !== 0)
               : [],
+            addedBy:
+              Number.isInteger((perm as OwnerPermissions).addedBy) && ((perm as OwnerPermissions).addedBy ?? 0) > 0
+                ? (perm as OwnerPermissions).addedBy
+                : undefined,
           });
         }
       }
@@ -2442,6 +2579,7 @@ function saveRuntimeChannels(): void {
         allowedChannelIds: Array.isArray(perm.allowedChannelIds)
           ? perm.allowedChannelIds.filter((v) => Number.isInteger(v) && v !== 0)
           : [],
+        addedBy: Number.isInteger(perm.addedBy) && (perm.addedBy ?? 0) > 0 ? perm.addedBy : undefined,
       };
     }
     const payload = {
@@ -2528,6 +2666,13 @@ const BOT_COMMANDS_BY_LANG: Record<BotLang, Array<{ command: string; description
 
 async function syncSingleOwnerBotUi(token: string, ownerId: number, lang: BotLang): Promise<void> {
   const appUrl = getWebAppUrl();
+  const isAdmin = isPanelAdminId(ownerId);
+  const commands = isAdmin
+    ? BOT_COMMANDS_BY_LANG[lang]
+    : [
+        { command: 'start', description: lang === 'ru' ? 'Главное меню и чат' : lang === 'en' ? 'Main menu & chat' : 'Bosh menyu va suhbat' },
+        { command: 'menu', description: lang === 'ru' ? 'Открыть приложение' : lang === 'en' ? 'Open app menu' : 'Ilovani ochish' },
+      ];
   try {
     await Promise.allSettled([
       fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
@@ -2535,7 +2680,7 @@ async function syncSingleOwnerBotUi(token: string, ownerId: number, lang: BotLan
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           scope: { type: 'chat', chat_id: ownerId },
-          commands: BOT_COMMANDS_BY_LANG[lang],
+          commands,
         }),
       }),
       fetch(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
@@ -4048,8 +4193,29 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
                 continue;
               }
 
+              if (cbData === 'cmd:chat') {
+                await tgCall('sendMessage', {
+                  chat_id: chatId,
+                  text:
+                    botLanguage === 'ru'
+                      ? '💬 Я на связи! Напишите любой вопрос — с радостью отвечу.'
+                      : botLanguage === 'en'
+                        ? '💬 I am ready! Send me any question or message.'
+                        : '💬 Tayyorman! Menga istalgan savol yoki xabar yozing, birga suhbatlashamiz.',
+                });
+                continue;
+              }
+
               if (cbData === 'cmd:hisobot') {
-                await sendMorningGreetingAndStats(token, Array.from(allowedOwners), {
+                if (!isPanelAdminId(cb.from.id)) {
+                  await tgCall('sendMessage', {
+                    chat_id: chatId,
+                    text: '💬 Suhbatlashish uchun istalgan xabar yozing.',
+                  });
+                  continue;
+                }
+                const reportTargets = isSuperAdminId(cb.from.id) ? [cb.from.id] : [cb.from.id];
+                await sendMorningGreetingAndStats(token, reportTargets, {
                   respectStopAll: false,
                   language: botLanguage,
                 });
@@ -4057,6 +4223,9 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               }
 
               if (cbData === 'cmd:til') {
+                if (!isSuperAdminId(cb.from.id)) {
+                  continue;
+                }
                 const langTitle =
                   botLanguage === 'ru'
                     ? '🌐 <b>Выберите язык для бота и ежедневных отчётов 07:00:</b>'
@@ -4623,31 +4792,45 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
 
             if (cmdName === '/start' || cmdName === '/menu' || cmdName === '/app' || text === '🏠 BOSH MENYU') {
               void syncSingleOwnerBotUi(token, userId, botLanguage);
+              const isUserPanelAdmin = isPanelAdminId(userId);
               const profileLine = senderName
                 ? `ADMIN · ${senderName}${msg.from.username ? ` (@${msg.from.username})` : ''}`
                 : 'ADMIN';
               const startText =
                 botLanguage === 'ru'
-                  ? `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nОткройте панель кнопкой ниже или через кнопку меню слева от поля ввода.`
+                  ? `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nОткройте панель кнопкой ниже или нажмите «Чат», чтобы пообщаться с AI.`
                   : botLanguage === 'en'
-                    ? `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nOpen the web console below or via the menu button beside the input bar.`
-                    : `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nQuyidagi tugma yoki chat menyusidagi «Ilovani ochish» tugmasi orqali saytni oching.`;
+                    ? `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\nOpen the app below or tap “Chat” to talk directly with AI.`
+                    : `🤖 <b>NEXUS AI MANAGER</b>\n👑 <b>${profileLine}</b>\n\n${
+                        isUserPanelAdmin
+                          ? 'Quyidagi tugma yoki chat menyusidagi «Ilovani ochish» tugmasi orqali saytni oching.'
+                          : 'Ilovani oching yoki «Suhbatlashish» tugmasi orqali AI bilan bemalol gaplashing.'
+                      }`;
+
+              const inlineRows = isUserPanelAdmin
+                ? [
+                    [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
+                    [{ text: '🌐 Brauzerda ochish', url: appUrl }],
+                    [
+                      { text: '💬 Suhbatlashish', callback_data: 'cmd:chat' },
+                      { text: '📊 Bugungi hisobot', callback_data: 'cmd:hisobot' },
+                    ],
+                    ...(isSuperAdminId(userId)
+                      ? [[{ text: '🌐 Til / Language', callback_data: 'cmd:til' }]]
+                      : []),
+                  ]
+                : [
+                    [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
+                    [{ text: '🌐 Brauzerda ochish', url: appUrl }],
+                    [{ text: '💬 Suhbatlashish', callback_data: 'cmd:chat' }],
+                  ];
 
               await tgCall('sendMessage', {
                 chat_id: msg.chat.id,
                 text: startText,
                 parse_mode: 'HTML',
                 disable_web_page_preview: true,
-                reply_markup: {
-                  inline_keyboard: [
-                    [{ text: '📱 ILOVANI OCHISH (Telegram ichida)', web_app: { url: appUrl } }],
-                    [{ text: '🌐 Brauzerda ochish', url: appUrl }],
-                    [
-                      { text: '📊 Bugungi hisobot', callback_data: 'cmd:hisobot' },
-                      { text: '🌐 Til / Language', callback_data: 'cmd:til' },
-                    ],
-                  ],
-                },
+                reply_markup: { inline_keyboard: inlineRows },
               });
               continue;
             }
@@ -4706,6 +4889,13 @@ function startTelegramBridgeIfConfigured(): { active: boolean; ownersConfigured:
               }
 
               if (parsedCmd.intent === 'send_report') {
+                if (!isPanelAdminId(userId)) {
+                  await tgCall('sendMessage', {
+                    chat_id: msg.chat.id,
+                    text: '💬 Suhbatlashish uchun istalgan savolingizni yozishingiz mumkin.',
+                  });
+                  continue;
+                }
                 await sendMorningGreetingAndStats(token, [userId], {
                   respectStopAll: false,
                   language: botLanguage,
@@ -5198,6 +5388,14 @@ async function startServer() {
       message: 'Kirish so‘rovlari juda ko‘p. Biroz kuting.',
     })
   );
+  app.use(
+    '/api/auth/db-login',
+    createRateLimiter({
+      windowMs: 10 * 60_000,
+      max: 10,
+      message: 'Login/parol urinishlari juda ko‘payib ketdi. Birozdan so‘ng qayta urinib ko‘ring.',
+    })
+  );
 
   app.use(express.json({ limit: '35mb' }));
 
@@ -5553,6 +5751,33 @@ async function startServer() {
     res.json({ ok: true, token: session.token, currentUser });
   });
 
+  app.post('/api/auth/db-login', async (req: Request, res: Response) => {
+    const login = String(req.body?.login ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    if (!login || !password) {
+      res.status(400).json({ error: 'Login va parolni kiriting.' });
+      return;
+    }
+    if (login.length < 3 || login.length > 32 || password.length > 128) {
+      res.status(400).json({ error: 'Login yoki parol formati noto‘g‘ri.' });
+      return;
+    }
+    const record = findTenantByDbLogin(login);
+    if (!record || !verifyDbPassword(password, record.dbPasswordHash)) {
+      res.status(401).json({ error: 'Login yoki parol noto‘g‘ri.' });
+      return;
+    }
+    const { allowed } = getConfiguredOwners();
+    if (!allowed.has(record.ownerId)) {
+      res.status(403).json({ error: 'Bu hisobga kirish ruxsati berilmagan.' });
+      return;
+    }
+    const session = issueOwnerSession(record.ownerId);
+    const resolved = await resolveTelegramOwnerProfile(record.ownerId);
+    const currentUser = sanitizeOwnerProfileForViewer(resolved, record.ownerId);
+    res.json({ ok: true, token: session.token, currentUser });
+  });
+
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     const token = extractBearerToken(req);
     if (token) revokeOwnerSessionToken(token);
@@ -5687,8 +5912,9 @@ async function startServer() {
 
   app.post('/api/studio/owners/add', async (req: AuthenticatedRequest, res: Response) => {
     const actorId = req.ownerSession?.telegramId ?? 0;
-    if (!isSuperAdminId(actorId)) {
-      res.status(403).json({ error: 'Yangi ADMIN qo‘shish huquqi faqat asosiy ADMIN da mavjud.' });
+    const actorIsSuper = isSuperAdminId(actorId);
+    if (!actorIsSuper && !isPanelAdminId(actorId)) {
+      res.status(403).json({ error: 'Yangi foydalanuvchi qo‘shish huquqi faqat ADMIN da mavjud.' });
       return;
     }
     const newId = Number(req.body?.telegramId);
@@ -5700,16 +5926,16 @@ async function startServer() {
     if (allowed.has(newId)) {
       res.status(409).json({
         error: envIds.includes(newId)
-          ? `Telegram ID ${newId} allaqachon ASOSIY ADMIN ro‘yxatida bor (himoyalangan).`
-          : `Telegram ID ${newId} allaqachon qo‘shilgan ADMIN ro‘yxatida bor.`,
+          ? `Telegram ID ${newId} allaqachon tizimda ro‘yxatdan o‘tgan.`
+          : `Telegram ID ${newId} allaqachon ro‘yxatda bor.`,
       });
       return;
     }
 
     addedOwnerIds.add(newId);
-    const accountType: AccountType = req.body?.accountType === 'admin' ? 'admin' : 'user';
-    // Default added permissions: channels HIDDEN until super-admin explicitly enables them!
-    const canViewChannels = Boolean(req.body?.canViewChannels === true);
+    // Added ADMINs can only add 'user' accounts with zero access to founding owners' channels!
+    const accountType: AccountType = actorIsSuper && req.body?.accountType === 'admin' ? 'admin' : 'user';
+    const canViewChannels = actorIsSuper ? Boolean(req.body?.canViewChannels === true) : false;
     const rawAllowed = Array.isArray(req.body?.allowedChannelIds) ? req.body.allowedChannelIds : [];
     const validAllowedIds: number[] = canViewChannels
       ? Array.from(
@@ -5724,7 +5950,10 @@ async function startServer() {
       accountType,
       canViewChannels,
       allowedChannelIds: validAllowedIds,
+      addedBy: actorId,
     });
+    // Automatically provision an isolated database file for every non-founding account!
+    ensureTenantDatabaseExists(newId);
     strangerNoticeSent.delete(newId);
     saveRuntimeChannels();
 
@@ -5760,21 +5989,25 @@ async function startServer() {
       ...sanitizeOwnerProfileForViewer(p, actorId),
       isSelf: p.id === actorId,
     }));
-    const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(actorId, owner1);
-    const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(actorId, owner2);
+    const canSeeOwner1 = actorIsSuper && owner1 > 0 && canViewerSeeOwner(actorId, owner1);
+    const canSeeOwner2 = actorIsSuper && owner2 > 0 && canViewerSeeOwner(actorId, owner2);
     const nextCfg = getConfiguredOwners();
-    const addedAdminCount = nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType === 'admin').length;
-    const addedUserCount = nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType !== 'admin').length;
+    const addedAdminCount = actorIsSuper
+      ? nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType === 'admin').length
+      : 0;
+    const addedUserCount = actorIsSuper
+      ? nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType !== 'admin').length
+      : 0;
     res.json({
       ok: true,
       owner: addedProfile,
       owners,
       owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
       owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
-      mainOwnersCount: nextCfg.envIds.length,
-      addedOwnersCount: nextCfg.addedIds.length,
-      adminOwnersCount: addedAdminCount,
-      userOwnersCount: addedUserCount,
+      mainOwnersCount: actorIsSuper ? nextCfg.envIds.length : 0,
+      addedOwnersCount: actorIsSuper ? nextCfg.addedIds.length : owners.length,
+      adminOwnersCount: actorIsSuper ? addedAdminCount : 0,
+      userOwnersCount: actorIsSuper ? addedUserCount : 0,
       totalOwnersCount: owners.length,
     });
   });
@@ -5816,6 +6049,7 @@ async function startServer() {
       accountType,
       canViewChannels,
       allowedChannelIds: canViewChannels ? uniqueChannelIds : [],
+      addedBy: existingPerms.addedBy,
     };
     ownerPermissions.set(targetId, updatedPerms);
     const sessionsRevoked = revokeAllSessionsForUser(targetId);
@@ -5854,8 +6088,10 @@ async function startServer() {
 
   app.delete('/api/studio/owners/:telegramId', async (req: AuthenticatedRequest, res: Response) => {
     const actorId = req.ownerSession?.telegramId ?? 0;
-    if (!isSuperAdminId(actorId)) {
-      res.status(403).json({ error: 'ADMIN ni chiqarish huquqi faqat asosiy ADMIN da mavjud.' });
+    const actorIsSuper = isSuperAdminId(actorId);
+    const actorIsPanelAdmin = isPanelAdminId(actorId);
+    if (!actorIsSuper && !actorIsPanelAdmin) {
+      res.status(403).json({ error: 'Foydalanuvchini chiqarish huquqi faqat ADMIN da mavjud.' });
       return;
     }
     const targetId = Number(req.params.telegramId);
@@ -5869,7 +6105,11 @@ async function startServer() {
       return;
     }
     if (!addedOwnerIds.has(targetId)) {
-      res.status(404).json({ error: 'Bu ID qo‘shilgan ADMIN lar ro‘yxatida topilmadi.' });
+      res.status(404).json({ error: 'Bu ID qo‘shilgan foydalanuvchilar ro‘yxatida topilmadi.' });
+      return;
+    }
+    if (!actorIsSuper && ownerPermissions.get(targetId)?.addedBy !== actorId) {
+      res.status(403).json({ error: 'Faqat o‘zingiz qo‘shgan foydalanuvchini o‘chira olasiz.' });
       return;
     }
     if (allIds.length <= 1) {
@@ -5897,17 +6137,121 @@ async function startServer() {
       ...sanitizeOwnerProfileForViewer(p, actorId),
       isSelf: p.id === actorId,
     }));
-    const canSeeOwner1 = owner1 > 0 && canViewerSeeOwner(actorId, owner1);
-    const canSeeOwner2 = owner2 > 0 && canViewerSeeOwner(actorId, owner2);
+    const canSeeOwner1 = actorIsSuper && owner1 > 0 && canViewerSeeOwner(actorId, owner1);
+    const canSeeOwner2 = actorIsSuper && owner2 > 0 && canViewerSeeOwner(actorId, owner2);
     const nextCfg = getConfiguredOwners();
     res.json({
       ok: true,
       owners,
       owner1: canSeeOwner1 ? owners.find((p) => p.id === owner1) ?? null : null,
       owner2: canSeeOwner2 ? owners.find((p) => p.id === owner2) ?? null : null,
-      mainOwnersCount: nextCfg.envIds.length,
-      addedOwnersCount: nextCfg.addedIds.length,
+      mainOwnersCount: actorIsSuper ? nextCfg.envIds.length : 0,
+      addedOwnersCount: actorIsSuper ? nextCfg.addedIds.length : owners.length,
+      adminOwnersCount: actorIsSuper
+        ? nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType === 'admin').length
+        : 0,
+      userOwnersCount: actorIsSuper
+        ? nextCfg.addedIds.filter((id) => getOwnerPermissions(id).accountType !== 'admin').length
+        : 0,
       totalOwnersCount: owners.length,
+    });
+  });
+
+  app.get('/api/studio/db/me', (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
+    if (!Number.isInteger(viewerId) || viewerId <= 0) {
+      res.status(401).json({ error: 'Avtorizatsiya talab qilinadi.' });
+      return;
+    }
+    const rec = ensureTenantDatabaseExists(viewerId);
+    const allActiveChannels = Array.from(connectedChannels.values()).filter((c) => c.connected);
+    const visibleChannels = getVisibleChannelsForOwner(viewerId, allActiveChannels);
+    const chatMessagesCount = (ownerHistories.get(viewerId) ?? []).length;
+    res.json({
+      ownerId: viewerId,
+      isIsolated: !isSuperAdminId(viewerId),
+      dbLogin: rec.dbLogin,
+      hasPassword: Boolean(rec.dbPasswordHash),
+      ownChannelsCount: rec.ownChannels.length,
+      grantedChannelsCount: visibleChannels.length,
+      chatMessagesCount,
+      notes: rec.notes,
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt,
+    });
+  });
+
+  app.post('/api/studio/db/credentials', (req: AuthenticatedRequest, res: Response) => {
+    const viewerId = req.ownerSession?.telegramId ?? 0;
+    if (!Number.isInteger(viewerId) || viewerId <= 0) {
+      res.status(401).json({ error: 'Avtorizatsiya talab qilinadi.' });
+      return;
+    }
+    const existing = ensureTenantDatabaseExists(viewerId);
+    const rawLogin = typeof req.body?.login === 'string' ? req.body.login.trim().toLowerCase() : '';
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    const hasNotesField = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'notes');
+    const nextNotes = hasNotesField
+      ? String(req.body?.notes ?? '').slice(0, 4000)
+      : existing.notes;
+
+    let nextLogin = existing.dbLogin;
+    if (rawLogin.length > 0) {
+      if (!/^[a-z0-9._-]{3,32}$/.test(rawLogin)) {
+        res.status(400).json({
+          error: 'Login 3–32 ta belgi bo‘lsin (faqat lotin harflari, raqam, nuqta, _ yoki -).',
+        });
+        return;
+      }
+      const conflict = findTenantByDbLogin(rawLogin);
+      if (conflict && conflict.ownerId !== viewerId) {
+        res.status(409).json({ error: 'Bu login band. Boshqa login tanlang.' });
+        return;
+      }
+      nextLogin = rawLogin;
+    }
+
+    let nextPasswordHash = existing.dbPasswordHash;
+    if (rawPassword.length > 0) {
+      if (rawPassword.length < 6 || rawPassword.length > 128) {
+        res.status(400).json({ error: 'Parol kamida 6 ta belgidan iborat bo‘lsin.' });
+        return;
+      }
+      if (!nextLogin) {
+        res.status(400).json({ error: 'Avval login kiriting.' });
+        return;
+      }
+      nextPasswordHash = hashDbPassword(rawPassword);
+    }
+
+    if (nextLogin && !nextPasswordHash) {
+      res.status(400).json({ error: 'Bazaga kirish uchun parol ham kiriting (kamida 6 ta belgi).' });
+      return;
+    }
+
+    const updated: TenantDatabaseRecord = {
+      ...existing,
+      dbLogin: nextLogin,
+      dbPasswordHash: nextPasswordHash,
+      notes: nextNotes,
+    };
+    saveTenantDatabase(updated);
+
+    const allActiveChannels = Array.from(connectedChannels.values()).filter((c) => c.connected);
+    const visibleChannels = getVisibleChannelsForOwner(viewerId, allActiveChannels);
+    const chatMessagesCount = (ownerHistories.get(viewerId) ?? []).length;
+    res.json({
+      ok: true,
+      ownerId: viewerId,
+      isIsolated: !isSuperAdminId(viewerId),
+      dbLogin: updated.dbLogin,
+      hasPassword: Boolean(updated.dbPasswordHash),
+      ownChannelsCount: updated.ownChannels.length,
+      grantedChannelsCount: visibleChannels.length,
+      chatMessagesCount,
+      notes: updated.notes,
+      createdAt: updated.createdAt,
+      updatedAt: updated.updatedAt,
     });
   });
 

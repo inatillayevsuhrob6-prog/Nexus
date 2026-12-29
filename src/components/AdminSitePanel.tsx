@@ -321,9 +321,58 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
     setPendingOwnerId(numericId);
   };
 
-  const handleAddOwner = (e: React.FormEvent) => {
+  const handleAddOwner = async (e: React.FormEvent) => {
     e.preventDefault();
-    openAddOwnerWithType('admin');
+    if (isSuperAdmin) {
+      openAddOwnerWithType('admin');
+      return;
+    }
+    await handleDirectAddSubUser();
+  };
+
+  const handleDirectAddSubUser = async () => {
+    const numericId = Number(newOwnerId.trim());
+    if (!Number.isInteger(numericId) || numericId <= 0) {
+      setOwnerMsg({ type: 'err', text: 'To‘g‘ri Telegram ID kiriting (masalan: 123456789).' });
+      return;
+    }
+    setOwnerActionBusy(true);
+    setOwnerMsg(null);
+    try {
+      const res = await fetch('/api/studio/owners/add', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          telegramId: numericId,
+          accountType: 'user',
+          canViewChannels: false,
+          allowedChannelIds: [],
+        }),
+      });
+      if (res.status === 401) {
+        onAuthExpired();
+        return;
+      }
+      const data = (await res.json()) as { owners?: OwnerEntry[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Foydalanuvchini qo‘shib bo‘lmadi.');
+      setOwners(data.owners ?? []);
+      setNewOwnerId('');
+      setOwnerMsg({
+        type: 'ok',
+        text: `Foydalanuvchi (ID: ${numericId}) o‘z alohida bazasi bilan muvaffaqiyatli qo‘shildi.`,
+      });
+      onOwnersUpdated();
+    } catch (err) {
+      setOwnerMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Foydalanuvchini qo‘shib bo‘lmadi.',
+      });
+    } finally {
+      setOwnerActionBusy(false);
+    }
   };
 
   const handleConfirmOwnerModal = async (perms: OwnerPermissionPayload) => {
@@ -483,7 +532,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
     { id: 'home', label: 'Bosh sahifa', icon: <LayoutDashboard className="w-3.5 h-3.5" /> },
     { id: 'ai', label: 'AI ma’lumotlari', icon: <BookOpen className="w-3.5 h-3.5" /> },
     { id: 'design', label: 'Dizayn & Animatsiya', icon: <Palette className="w-3.5 h-3.5" /> },
-    { id: 'users', label: isSuperAdmin ? 'Foydalanuvchilar' : 'Profil', icon: <Users className="w-3.5 h-3.5" /> },
+    { id: 'users', label: 'Foydalanuvchilar', icon: <Users className="w-3.5 h-3.5" /> },
     { id: 'stats', label: 'Statistika', icon: <BarChart3 className="w-3.5 h-3.5" /> },
   ];
 
@@ -1140,22 +1189,29 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
       {/* TAB 5: Users / Admins Management */}
       {subTab === 'users' && (
         <div className="space-y-5">
-          {isSuperAdmin && (
-            <form
-              onSubmit={(e) => void handleAddOwner(e)}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col gap-3"
-            >
-              <div className="flex-1">
-                <label className={labelClass}>Yangi hisob Telegram ID raqami</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={newOwnerId}
-                  onChange={(e) => setNewOwnerId(e.target.value)}
-                  placeholder="Masalan: 123456789"
-                  className={`${inputClass} font-mono tabular-nums`}
-                />
-              </div>
+          <form
+            onSubmit={(e) => void handleAddOwner(e)}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col gap-3"
+          >
+            <div className="flex-1">
+              <label className={labelClass}>
+                {isSuperAdmin ? 'Yangi hisob Telegram ID raqami' : 'Yangi foydalanuvchi Telegram ID raqami'}
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={newOwnerId}
+                onChange={(e) => setNewOwnerId(e.target.value)}
+                placeholder="Masalan: 123456789"
+                className={`${inputClass} font-mono tabular-nums`}
+              />
+              {!isSuperAdmin && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
+                  Qo‘shilgan foydalanuvchiga avtomatik alohida baza ochiladi va sizning asosiy kanallaringiz ko‘rinmaydi.
+                </p>
+              )}
+            </div>
+            {isSuperAdmin ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -1176,8 +1232,17 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                   <span>Foydalanuvchi qo‘shish</span>
                 </button>
               </div>
-            </form>
-          )}
+            ) : (
+              <button
+                type="submit"
+                disabled={ownerActionBusy}
+                className={`nexus-btn-press inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-lg disabled:opacity-50 whitespace-nowrap sm:self-start ${accent.primaryBg} ${accent.primaryHover}`}
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>Foydalanuvchi qo‘shish</span>
+              </button>
+            )}
+          </form>
 
           <AddOwnerPermissionModal
             open={pendingOwnerId !== null || editingOwner !== null}
@@ -1212,7 +1277,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div>
                 <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                  {isSuperAdmin ? `Adminlar va foydalanuvchilar (${owners.length})` : 'ADMIN profili'}
+                  {isSuperAdmin ? `Adminlar va foydalanuvchilar (${owners.length})` : `Siz va foydalanuvchilaringiz (${owners.length})`}
                 </h3>
                 {isSuperAdmin && (
                   <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
@@ -1274,7 +1339,7 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                           </p>
                         </div>
 
-                        {isSuperAdmin && !isProtected && !owner.isSelf && (
+                        {!isProtected && !owner.isSelf && (
                           confirmRemoveId === owner.id ? (
                             <div className="flex items-center gap-2">
                               <button
@@ -1295,17 +1360,19 @@ export const AdminSitePanel: React.FC<AdminSitePanelProps> = ({
                             </div>
                           ) : (
                             <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setPendingOwnerId(null);
-                                  setEditingOwner(owner);
-                                }}
-                                className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/70 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                                <span>Tahrirlash</span>
-                              </button>
+                              {isSuperAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPendingOwnerId(null);
+                                    setEditingOwner(owner);
+                                  }}
+                                  className="nexus-btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900/70 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>Tahrirlash</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setConfirmRemoveId(owner.id)}

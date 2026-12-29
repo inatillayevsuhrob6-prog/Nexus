@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Database,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Moon,
@@ -49,6 +52,7 @@ interface LockScreenProps {
   hasBotToken: boolean;
   botUsername: string | null;
   telegramDeniedError: string | null;
+  initialMode?: 'telegram' | 'db';
   onBackToShowcase?: () => void;
   onAuthenticated: (token: string, user: AuthOwnerProfile) => void;
 }
@@ -78,6 +82,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   bootstrapRequired,
   botUsername,
   telegramDeniedError,
+  initialMode = 'telegram',
   onBackToShowcase,
   onAuthenticated,
 }) => {
@@ -89,7 +94,11 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     ? loginCfg.imageDataUrl
     : null;
 
-  const [showOwnerLogin, setShowOwnerLogin] = useState<boolean>(false);
+  const [showOwnerLogin, setShowOwnerLogin] = useState<boolean>(initialMode === 'db');
+  const [authMode, setAuthMode] = useState<'telegram' | 'db'>(initialMode);
+  const [dbLoginInput, setDbLoginInput] = useState<string>('');
+  const [dbPasswordInput, setDbPasswordInput] = useState<string>('');
+  const [showDbPassword, setShowDbPassword] = useState<boolean>(false);
   const [telegramIdInput, setTelegramIdInput] = useState<string>('');
   const [requestId, setRequestId] = useState<string | null>(null);
   const [deliveryMode, setDeliveryMode] = useState<'self' | 'owner_approval'>('self');
@@ -99,6 +108,15 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [denyAnimKey, setDenyAnimKey] = useState<number>(0);
   const [imageBroken, setImageBroken] = useState<boolean>(false);
   const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (initialMode === 'db') {
+      setShowOwnerLogin(true);
+      setAuthMode('db');
+    } else {
+      setAuthMode('telegram');
+    }
+  }, [initialMode]);
 
   useEffect(() => {
     setImageBroken(false);
@@ -235,6 +253,40 @@ export const LockScreen: React.FC<LockScreenProps> = ({
       onAuthenticated(data.token, data.currentUser);
     } catch (err) {
       setError(err instanceof Error ? err.message : t.accessDeniedTitle);
+      setDenyAnimKey((k) => k + 1);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDbLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const login = dbLoginInput.trim().toLowerCase();
+    if (!login || !dbPasswordInput) {
+      setError('Login va parolni kiriting.');
+      setDenyAnimKey((k) => k + 1);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/auth/db-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ login, password: dbPasswordInput }),
+      });
+      const data = await parseJsonSafe<{
+        ok?: boolean;
+        token?: string;
+        currentUser?: AuthOwnerProfile;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.token || !data.currentUser) {
+        throw new Error(data.error || 'Login yoki parol noto‘g‘ri.');
+      }
+      onAuthenticated(data.token, data.currentUser);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Login yoki parol noto‘g‘ri.');
       setDenyAnimKey((k) => k + 1);
     } finally {
       setLoading(false);
@@ -473,17 +525,30 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                 </div>
 
                 {!telegramDeniedError && (
-                  <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 flex justify-center">
+                  <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         setError(null);
+                        setAuthMode('telegram');
                         setShowOwnerLogin(true);
                       }}
                       className="nexus-btn-press inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
                       <span>{t.ownerLoginToggle}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setAuthMode('db');
+                        setShowOwnerLogin(true);
+                      }}
+                      className="nexus-btn-press inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/35 rounded-lg transition-colors"
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      <span>Bazaga kirish</span>
                     </button>
                   </div>
                 )}
@@ -535,6 +600,41 @@ export const LockScreen: React.FC<LockScreenProps> = ({
               )}
             </div>
 
+            {!bootstrapRequired && !requestId && (
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setAuthMode('telegram');
+                  }}
+                  className={`nexus-btn-press inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                    authMode === 'telegram'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Telegram ID</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setAuthMode('db');
+                  }}
+                  className={`nexus-btn-press inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                    authMode === 'db'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>Bazaga kirish</span>
+                </button>
+              </div>
+            )}
+
             {bootstrapRequired ? (
               <form onSubmit={handleBootstrap} className="space-y-3.5">
                 <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 space-y-1">
@@ -566,6 +666,69 @@ export const LockScreen: React.FC<LockScreenProps> = ({
                   className="nexus-btn-press w-full py-2.5 px-4 text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg transition-colors"
                 >
                   {loading ? t.verifying : t.bootstrapBtn}
+                </button>
+              </form>
+            ) : !requestId && authMode === 'db' ? (
+              <form onSubmit={handleDbLogin} className="space-y-3.5">
+                <div>
+                  <label
+                    htmlFor="lock-db-login"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Baza logini
+                  </label>
+                  <input
+                    id="lock-db-login"
+                    type="text"
+                    autoComplete="username"
+                    value={dbLoginInput}
+                    onChange={(e) => setDbLoginInput(e.target.value)}
+                    placeholder="Masalan: dilnoza_01"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="lock-db-password"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    Parol
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="lock-db-password"
+                      type={showDbPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={dbPasswordInput}
+                      onChange={(e) => setDbPasswordInput(e.target.value)}
+                      placeholder="Parolingizni kiriting"
+                      className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowDbPassword((p) => !p)}
+                      aria-label={showDbPassword ? 'Parolni yashirish' : 'Parolni ko‘rsatish'}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      {showDbPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {error && (
+                  <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                    <ShieldBan className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="nexus-btn-press w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 rounded-lg transition-colors"
+                >
+                  <Database className="w-4 h-4" />
+                  <span>{loading ? 'Tekshirilmoqda...' : 'Bazaga kirish'}</span>
                 </button>
               </form>
             ) : !requestId ? (

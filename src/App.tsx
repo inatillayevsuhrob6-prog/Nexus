@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Code2,
+  Database,
   Home,
   Layers,
   Lock,
@@ -16,6 +17,7 @@ import { AdminSitePanel } from './components/AdminSitePanel';
 import { ArchitectureView } from './components/ArchitectureView';
 import { ChannelsHomeView } from './components/ChannelsHomeView';
 import { CodebaseExplorer } from './components/CodebaseExplorer';
+import { DatabaseVaultView } from './components/DatabaseVaultView';
 import { HomeShowcaseView } from './components/HomeShowcaseView';
 import { InteractiveConsole } from './components/InteractiveConsole';
 import { InteractiveRobotCompanion } from './components/InteractiveRobotCompanion';
@@ -33,7 +35,7 @@ import {
   type SiteStats,
 } from './lib/siteConfig';
 
-type ActiveTab = 'home' | 'chat' | 'console' | 'admin' | 'codebase' | 'architecture';
+type ActiveTab = 'home' | 'chat' | 'console' | 'db' | 'admin' | 'codebase' | 'architecture';
 const SESSION_STORAGE_KEY = 'nexus_admin_session_token';
 const THEME_STORAGE_KEY = 'nexus_ui_theme';
 
@@ -58,6 +60,7 @@ interface TelegramWebAppWindow extends Window {
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [showLoginGate, setShowLoginGate] = useState<boolean>(false);
+  const [loginMode, setLoginMode] = useState<'telegram' | 'db'>('telegram');
   const [requestedFile, setRequestedFile] = useState<string>('app/main.py');
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -352,6 +355,7 @@ export default function App() {
             hasBotToken={hasBotToken}
             botUsername={botUsername}
             telegramDeniedError={telegramDeniedError}
+            initialMode={loginMode}
             onBackToShowcase={() => setShowLoginGate(false)}
             onAuthenticated={(token, user) => {
               try {
@@ -427,8 +431,24 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setShowLoginGate(true)}
-              className={`nexus-sweep-btn nexus-btn-press inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold text-white rounded-lg shadow-sm transition-colors whitespace-nowrap ${accent.primaryBg} ${accent.primaryHover}`}
+              onClick={() => {
+                setLoginMode('db');
+                setShowLoginGate(true);
+              }}
+              className="nexus-btn-press inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Database className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Bazaga kirish</span>
+              <span className="sm:hidden">Baza</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode('telegram');
+                setShowLoginGate(true);
+              }}
+              className={`nexus-sweep-btn nexus-btn-press inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold text-white rounded-lg shadow-sm transition-colors whitespace-nowrap ${accent.primaryBg} ${accent.primaryHover}`}
             >
               <LogIn className="w-3.5 h-3.5" />
               <span>{sc.nav.signIn}</span>
@@ -480,6 +500,12 @@ export default function App() {
       title: t.tabs.consoleTitle,
       subtitle: t.tabs.consoleSubtitle,
     },
+    db: {
+      label: 'Baza',
+      shortLabel: 'Baza',
+      title: 'Shaxsiy baza',
+      subtitle: 'Alohida bazangiz uchun login, parol va shaxsiy qaydlar boshqaruvi',
+    },
     admin: {
       label: sc.nav.admin,
       shortLabel: sc.nav.adminShort,
@@ -510,6 +536,7 @@ export default function App() {
     { id: 'home', label: sc.nav.home, shortLabel: sc.nav.homeShort, icon: <Home className="w-4 h-4 shrink-0" />, mobileIcon: <Home className="w-5 h-5 shrink-0" strokeWidth={2} /> },
     { id: 'chat', label: t.tabs.chat, shortLabel: t.tabs.chatShort, icon: <MessageSquare className="w-4 h-4 shrink-0" />, mobileIcon: <MessageSquare className="w-5 h-5 shrink-0" strokeWidth={2} /> },
     { id: 'console', label: t.tabs.console, shortLabel: t.tabs.consoleShort, icon: <TerminalSquare className="w-4 h-4 shrink-0" />, mobileIcon: <TerminalSquare className="w-5 h-5 shrink-0" strokeWidth={2} /> },
+    { id: 'db', label: 'Baza', shortLabel: 'Baza', icon: <Database className="w-4 h-4 shrink-0" />, mobileIcon: <Database className="w-5 h-5 shrink-0" strokeWidth={2} /> },
     ...(viewerIsPanelAdmin
       ? [
           {
@@ -729,6 +756,13 @@ export default function App() {
               t={t.console}
             />
           )}
+          {activeTab === 'db' && (
+            <DatabaseVaultView
+              authToken={authToken}
+              accent={siteConfig.design.accent}
+              onAuthExpired={handleAuthExpired}
+            />
+          )}
           {activeTab === 'admin' && viewerIsPanelAdmin && (
             <AdminSitePanel
               authToken={authToken}
@@ -822,7 +856,7 @@ export default function App() {
           const hasActiveLens = activeMobileIdx >= 0;
           const count = mobileNavItems.length;
           return (
-            <div className="nexus-glass-dock pointer-events-auto relative mx-auto max-w-[360px] rounded-full p-1.5">
+            <div className="nexus-glass-dock pointer-events-auto relative mx-auto max-w-[384px] rounded-full p-1.5">
               {/* Top specular rim highlight */}
               <div
                 aria-hidden="true"
@@ -855,7 +889,7 @@ export default function App() {
                       aria-label={item.label}
                       title={item.label}
                       aria-current={isActive ? 'page' : undefined}
-                      className="relative z-10 flex items-center justify-center h-[52px] min-w-[44px] rounded-full transition-all duration-200 active:scale-90 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                      className="relative z-10 flex items-center justify-center h-[52px] min-w-[40px] rounded-full transition-all duration-200 active:scale-90 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                       style={{
                         color: isActive
                           ? 'var(--nexus-glass-active-icon)'
